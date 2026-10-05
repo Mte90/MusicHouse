@@ -32,6 +32,11 @@ def parse_filename(filename: str, file_path: Path | None = None) -> tuple[str, s
     # Strip .mp3 extension first for processing
     name_without_ext = filename[:-4]
     
+    # Truncate at first pipe character: everything after | is ignored
+    # Handles: "Song | Official Video.mp3" → "Song"
+    if '|' in name_without_ext:
+        name_without_ext = name_without_ext.split('|', 1)[0]
+    
     # Strip leading track number patterns: "01. " or "01 - " or "01 "
     # Pattern: digits followed by separator (dot/hyphen/em-dash) and optional space
     stripped_name = name_without_ext

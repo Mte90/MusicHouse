@@ -33,25 +33,28 @@ def _clean_invalid_date_frames(tag) -> None:
     Args:
         tag: eyed3 id3.Tag instance to clean.
     """
-    from eyed3.id3 import frames as id3_frames
+    from eyed3.id3.frames import DATE_FIDS, DEPRECATED_DATE_FIDS
     
     # All date frame IDs (current and deprecated)
-    date_frame_ids = set(id3_frames.DATE_FIDS) | set(id3_frames.DEPRECATED_DATE_FIDS)
+    date_frame_ids = set(DATE_FIDS) | set(DEPRECATED_DATE_FIDS)
     
     # Find and remove invalid date frames
+    # FrameSet is dict-like: frame_id -> list of frames
+    # getAllFrames() takes no arguments - just returns all frames
     frames_to_remove = []
     for frame_id in date_frame_ids:
-        # Get all frames with this ID
-        for frame in tag.frame_set.getAllFrames(frame_id):
-            # Check if the frame's text/date value is invalid (e.g., "0")
-            if hasattr(frame, 'text') and frame.text:
-                text_value = str(frame.text)
-                # Invalid values: "0", empty after strip, or obviously malformed
-                if text_value.strip() == "0" or not text_value.strip():
-                    frames_to_remove.append((frame_id, frame))
+        # Get frames for this ID by iterating the dict-like FrameSet
+        if frame_id in tag.frame_set:
+            for frame in tag.frame_set[frame_id]:
+                # Check if the frame's text/date value is invalid (e.g., "0")
+                if hasattr(frame, 'text') and frame.text:
+                    text_value = str(frame.text)
+                    # Invalid values: "0", empty after strip, or obviously malformed
+                    if text_value.strip() == "0" or not text_value.strip():
+                        frames_to_remove.append(frame_id)
     
-    # Remove the invalid frames
-    for frame_id, frame in frames_to_remove:
+    # Remove the invalid frames (pop each frame_id once)
+    for frame_id in frames_to_remove:
         tag.frame_set.pop(frame_id, None)
 
 

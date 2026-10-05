@@ -2990,6 +2990,407 @@ def test_drag_fill_clear_highlight_no_missing_artist(qapp, fixer_tab, temp_dir):
     assert True
 
 
+def test_drag_fill_upward(qapp, fixer_tab, temp_dir):
+    """Test upward drag-fill: source row N, drag to N-2, rows N-1 and N-2 get source value."""
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QMouseEvent
+    
+    # Populate with 5 entries - all must have missing title to pass filter
+    for i in range(5):
+        entry = {
+            "path": temp_dir / f"file{i}.mp3",
+            "filename": f"file{i}.mp3",
+            "existing_artist": "Source Artist" if i == 2 else "",
+            "existing_title": "" if i >= 0 else f"Title {i}",  # All entries missing title
+            "suggested_artist": "Suggested",
+            "suggested_title": "Suggested",
+            "missing_artist": i != 2,
+            "missing_title": True,
+        }
+        fixer_tab.add_file_entry(entry)
+    
+    fixer_tab._apply_filter()
+    assert fixer_tab._table.rowCount() == 5
+    
+    # Drag from row 2 (source) UP to row 0
+    source_item = fixer_tab._table.item(2, 2)
+    cell_rect = fixer_tab._table.visualItemRect(source_item)
+    handle_pos = QPointF(cell_rect.right() - 5, cell_rect.bottom() - 5)
+    
+    press_event = QMouseEvent(
+        QMouseEvent.Type.MouseButtonPress,
+        handle_pos,
+        handle_pos,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier
+    )
+    fixer_tab.eventFilter(fixer_tab._table.viewport(), press_event)
+    
+    # Move to target row (row 0) to set the fill range
+    target_item = fixer_tab._table.item(0, 2)
+    target_rect = fixer_tab._table.visualItemRect(target_item)
+    move_pos = QPointF(target_rect.center())
+    
+    move_event = QMouseEvent(
+        QMouseEvent.Type.MouseMove,
+        move_pos,
+        move_pos,
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier
+    )
+    fixer_tab.eventFilter(fixer_tab._table.viewport(), move_event)
+    
+    release_event = QMouseEvent(
+        QMouseEvent.Type.MouseButtonRelease,
+        move_pos,
+        move_pos,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier
+    )
+    fixer_tab.eventFilter(fixer_tab._table.viewport(), release_event)
+    
+    # Verify rows 0 and 1 received the source value (row 2 is source, unchanged)
+    assert fixer_tab._table.item(0, 2).text() == "Source Artist"
+    assert fixer_tab._table.item(1, 2).text() == "Source Artist"
+    assert fixer_tab._table.item(2, 2).text() == "Source Artist"
+    
+    # Verify _files_data was updated for rows 0 and 1
+    assert fixer_tab._files_data[0]["existing_artist"] == "Source Artist"
+    assert fixer_tab._files_data[0]["missing_artist"] is False
+    assert fixer_tab._files_data[1]["existing_artist"] == "Source Artist"
+    assert fixer_tab._files_data[1]["missing_artist"] is False
+
+
+def test_select_and_scroll_to_file(qapp, fixer_tab, temp_dir):
+    """Test that _select_and_scroll_to_file selects and scrolls to a file row (T11)."""
+    # Populate with 5 entries
+    for i in range(5):
+        entry = {
+            "path": temp_dir / f"file{i}.mp3",
+            "filename": f"file{i}.mp3",
+            "existing_artist": "Artist" if i == 0 else "",
+            "existing_title": "" if i >= 0 else f"Title {i}",
+            "suggested_artist": "Suggested",
+            "suggested_title": "Suggested",
+            "missing_artist": i != 0,
+            "missing_title": True,
+        }
+        fixer_tab.add_file_entry(entry)
+    
+    fixer_tab._apply_filter()
+    assert fixer_tab._table.rowCount() == 5
+    
+    # Call _select_and_scroll_to_file for file2.mp3 (at row 2)
+    fixer_tab._select_and_scroll_to_file(temp_dir / "file2.mp3")
+
+    # Table is NoSelection by design: current cell marks the row
+    assert fixer_tab._table.currentRow() == 2
+    assert fixer_tab._table.currentIndex() == fixer_tab._table.model().index(2, 1)
+
+    # Unknown path: current cell stays where it is
+    fixer_tab._select_and_scroll_to_file(temp_dir / "missing.mp3")
+    assert fixer_tab._table.currentRow() == 2
+
+
+def test_fix_selected_sets_first_fixed_path(qapp, fixer_tab, temp_dir):
+    """Test that fix_selected sets _first_fixed_path on first success (T11)."""
+    # Populate with entries
+    entry = {
+        "path": temp_dir / "file0.mp3",
+        "filename": "file0.mp3",
+        "existing_artist": "",
+        "existing_title": "",
+        "suggested_artist": "Suggested",
+        "suggested_title": "Suggested",
+        "missing_artist": True,
+        "missing_title": True,
+    }
+    fixer_tab.add_file_entry(entry)
+    fixer_tab._apply_filter()
+    
+    # Check the checkbox for the row
+    checkbox_item = fixer_tab._table.item(0, 0)
+    checkbox_item.setCheckState(Qt.CheckState.Checked)
+    
+    # Initialize _fixed_paths if not exists (normally done in fix_selected)
+    if not hasattr(fixer_tab, '_fixed_paths'):
+        fixer_tab._fixed_paths = []
+    
+    # Verify _first_fixed_path is None before fix
+    assert getattr(fixer_tab, '_first_fixed_path', None) is None
+    
+    # Simulate _on_file_fixed being called with success
+    fixer_tab._on_file_fixed(str(temp_dir / "file0.mp3"), True, "file0.mp3")
+    
+    # Verify _first_fixed_path was set
+    assert fixer_tab._first_fixed_path == temp_dir / "file0.mp3"
+
+
+def test_on_file_fixed_tracks_failed_path(qapp, fixer_tab, temp_dir):
+    """Test that _on_file_fixed tracks failed paths."""
+    # Populate with entries
+    entry = {
+        "path": temp_dir / "file0.mp3",
+        "filename": "file0.mp3",
+        "existing_artist": "",
+        "existing_title": "",
+        "suggested_artist": "Suggested",
+        "suggested_title": "Suggested",
+        "missing_artist": True,
+        "missing_title": True,
+    }
+    fixer_tab.add_file_entry(entry)
+    fixer_tab._apply_filter()
+    
+    # Initialize _failed_paths if not exists
+    if not hasattr(fixer_tab, '_failed_paths'):
+        fixer_tab._failed_paths = []
+    
+    # Simulate _on_file_fixed being called with failure
+    fixer_tab._on_file_fixed(str(temp_dir / "file0.mp3"), False, "file0.mp3")
+    
+    # Verify path was added to _failed_paths
+    assert temp_dir / "file0.mp3" in fixer_tab._failed_paths
+
+
+def test_mark_failed_row_with_error_types(qapp, fixer_tab, temp_dir):
+    """Test _mark_failed_row applies correct colors for different error types."""
+    # Populate with entries
+    entry = {
+        "path": temp_dir / "file0.mp3",
+        "filename": "file0.mp3",
+        "existing_artist": "",
+        "existing_title": "",
+        "suggested_artist": "Suggested",
+        "suggested_title": "Suggested",
+        "missing_artist": True,
+        "missing_title": True,
+    }
+    fixer_tab.add_file_entry(entry)
+    fixer_tab._apply_filter()
+    
+    # Test corrupted error type (should have red foreground)
+    fixer_tab._mark_failed_row(temp_dir / "file0.mp3", "corrupted")
+    
+    # Verify the row was marked (check tooltip was set)
+    filename_item = fixer_tab._table.item(0, 1)
+    assert filename_item is not None
+    assert "Corrupted" in filename_item.toolTip()
+
+
+def test_on_failures_collects_failure_details(qapp, fixer_tab):
+    """Test that _on_failures extends _failure_details list."""
+    # Initialize if needed
+    if not hasattr(fixer_tab, '_failure_details'):
+        fixer_tab._failure_details = []
+    
+    failures = [
+        ("file1.mp3", "corrupted", "Error message 1"),
+        ("file2.mp3", "deleted", "Error message 2"),
+    ]
+    
+    fixer_tab._on_failures(failures)
+    
+    assert len(fixer_tab._failure_details) == 2
+    assert fixer_tab._failure_details[0] == ("file1.mp3", "corrupted", "Error message 1")
+    assert fixer_tab._failure_details[1] == ("file2.mp3", "deleted", "Error message 2")
+
+
+def test_update_empty_state(qapp, fixer_tab):
+    """Test _update_empty_state shows/hides empty label."""
+    # Verify the empty label exists
+    assert fixer_tab._empty_label is not None
+    # Just verify the method can be called without error
+    fixer_tab._update_empty_state(has_data=False)
+    fixer_tab._update_empty_state(has_data=True)
+    # Method executed successfully
+
+
+def test_on_fix_finished_calls_select_and_scroll(qapp, fixer_tab, temp_dir, qtbot):
+    """Test that _on_fix_finished calls _select_and_scroll_to_file for first fixed file (T11, line 772)."""
+    from unittest.mock import patch
+    
+    # Populate with entries
+    entry = {
+        "path": temp_dir / "file0.mp3",
+        "filename": "file0.mp3",
+        "existing_artist": "",
+        "existing_title": "",
+        "suggested_artist": "Suggested",
+        "suggested_title": "Suggested",
+        "missing_artist": True,
+        "missing_title": True,
+    }
+    fixer_tab.add_file_entry(entry)
+    fixer_tab._apply_filter()
+    
+    # Initialize required attributes
+    fixer_tab._fixed_paths = [temp_dir / "file0.mp3"]
+    fixer_tab._failed_paths = []
+    fixer_tab._failure_details = []
+    fixer_tab._first_fixed_path = temp_dir / "file0.mp3"
+    
+    # Mock the worker to indicate auto_fix is False
+    mock_worker = MagicMock()
+    mock_worker._auto_fix = False
+    fixer_tab._worker = mock_worker
+    
+    # Mock _select_and_scroll_to_file to verify it's called
+    with patch.object(fixer_tab, '_select_and_scroll_to_file') as mock_select:
+        # Call _on_fix_finished
+        fixer_tab._on_fix_finished(success_count=1, failure_count=0)
+        
+        # Verify _select_and_scroll_to_file was called with the first fixed path
+        mock_select.assert_called_once_with(temp_dir / "file0.mp3")
+
+
+def test_on_header_clicked_toggles_select_all(qapp, fixer_tab, temp_dir):
+    """Test _on_header_clicked toggles select all when column 0 is clicked."""
+    # Populate with entries
+    for i in range(3):
+        entry = {
+            "path": temp_dir / f"file{i}.mp3",
+            "filename": f"file{i}.mp3",
+            "existing_artist": "",
+            "existing_title": "",
+            "suggested_artist": "Suggested",
+            "suggested_title": "Suggested",
+            "missing_artist": True,
+            "missing_title": True,
+        }
+        fixer_tab.add_file_entry(entry)
+    fixer_tab._apply_filter()
+    
+    # Ensure _select_all_cb exists
+    fixer_tab._setup_select_all_header()
+    
+    # Get initial state
+    initial_state = fixer_tab._select_all_cb.checkState()
+    
+    # Click column 0 header - should toggle
+    fixer_tab._on_header_clicked(0)
+    new_state = fixer_tab._select_all_cb.checkState()
+    
+    # State should have changed
+    assert initial_state != new_state
+
+
+def test_on_header_clicked_ignores_other_columns(qapp, fixer_tab):
+    """Test _on_header_clicked does nothing for non-column-0 clicks."""
+    # Click column 1 header - should do nothing
+    fixer_tab._on_header_clicked(1)
+    # No error should occur
+    assert True
+
+
+def test_toggle_all_rows_partial_state(qapp, fixer_tab, temp_dir):
+    """Test _update_header_checkbox_state shows partial state (some checked)."""
+    # Populate with entries
+    for i in range(3):
+        entry = {
+            "path": temp_dir / f"file{i}.mp3",
+            "filename": f"file{i}.mp3",
+            "existing_artist": "",
+            "existing_title": "",
+            "suggested_artist": "Suggested",
+            "suggested_title": "Suggested",
+            "missing_artist": True,
+            "missing_title": True,
+        }
+        fixer_tab.add_file_entry(entry)
+    fixer_tab._apply_filter()
+    
+    # Ensure _select_all_cb exists
+    fixer_tab._setup_select_all_header()
+    
+    # Check only first row
+    checkbox_item = fixer_tab._table.item(0, 0)
+    checkbox_item.setCheckState(Qt.CheckState.Checked)
+    
+    # Update header state - should show partial (Unchecked)
+    fixer_tab._update_header_checkbox_state()
+    # Header should be Unchecked because not all are checked
+    assert fixer_tab._select_all_cb.checkState() == Qt.CheckState.Unchecked
+
+
+def test_mark_failed_row_deleted_error_type(qapp, fixer_tab, temp_dir):
+    """Test _mark_failed_row with deleted error type."""
+    # Populate with entries
+    entry = {
+        "path": temp_dir / "file0.mp3",
+        "filename": "file0.mp3",
+        "existing_artist": "",
+        "existing_title": "",
+        "suggested_artist": "Suggested",
+        "suggested_title": "Suggested",
+        "missing_artist": True,
+        "missing_title": True,
+    }
+    fixer_tab.add_file_entry(entry)
+    fixer_tab._apply_filter()
+    
+    # Test deleted error type
+    fixer_tab._mark_failed_row(temp_dir / "file0.mp3", "deleted")
+    
+    # Verify tooltip was set
+    filename_item = fixer_tab._table.item(0, 1)
+    assert filename_item is not None
+    assert "File no longer exists" in filename_item.toolTip()
+
+
+def test_mark_failed_row_locked_error_type(qapp, fixer_tab, temp_dir):
+    """Test _mark_failed_row with locked error type."""
+    # Populate with entries
+    entry = {
+        "path": temp_dir / "file0.mp3",
+        "filename": "file0.mp3",
+        "existing_artist": "",
+        "existing_title": "",
+        "suggested_artist": "Suggested",
+        "suggested_title": "Suggested",
+        "missing_artist": True,
+        "missing_title": True,
+    }
+    fixer_tab.add_file_entry(entry)
+    fixer_tab._apply_filter()
+    
+    # Test locked error type
+    fixer_tab._mark_failed_row(temp_dir / "file0.mp3", "locked")
+    
+    # Verify tooltip was set
+    filename_item = fixer_tab._table.item(0, 1)
+    assert filename_item is not None
+    assert "File is locked" in filename_item.toolTip()
+
+
+def test_mark_failed_row_readonly_error_type(qapp, fixer_tab, temp_dir):
+    """Test _mark_failed_row with readonly error type."""
+    # Populate with entries
+    entry = {
+        "path": temp_dir / "file0.mp3",
+        "filename": "file0.mp3",
+        "existing_artist": "",
+        "existing_title": "",
+        "suggested_artist": "Suggested",
+        "suggested_title": "Suggested",
+        "missing_artist": True,
+        "missing_title": True,
+    }
+    fixer_tab.add_file_entry(entry)
+    fixer_tab._apply_filter()
+    
+    # Test readonly error type
+    fixer_tab._mark_failed_row(temp_dir / "file0.mp3", "readonly")
+    
+    # Verify tooltip was set
+    filename_item = fixer_tab._table.item(0, 1)
+    assert filename_item is not None
+    assert "File is read-only" in filename_item.toolTip()
+
+
 
 
 

@@ -189,6 +189,8 @@ class FixerTab(QWidget):
                     "missing_title": bool(row["missing_title"]),
                 }
                 self._files_data.append(entry)
+            # T10: Sort by (directory path, filename) for folder-aware ordering
+            self._files_data.sort(key=lambda e: (str(e["path"].parent), e["filename"]))
             
             cache.close()
             logger.info(f"Loaded {len(self._files_data)} files from scan cache (no file I/O)")
@@ -230,8 +232,10 @@ class FixerTab(QWidget):
                     "suggested_title": row["suggested_title"] or "",
                     "missing_artist": bool(row["missing_artist"]),
                     "missing_title": bool(row["missing_title"]),
-}
+                }
                 self._files_data.append(entry)
+            # T10: Sort by (directory path, filename) for folder-aware ordering
+            self._files_data.sort(key=lambda e: (str(e["path"].parent), e["filename"]))
             
             cache.close()
             
@@ -564,6 +568,8 @@ class FixerTab(QWidget):
         # Store fixed paths for DB update
         self._fixed_paths: list[Path] = []
         self._failed_paths: list[Path] = []
+        # T11: Track first fixed file for auto-selection
+        self._first_fixed_path: Path | None = None
         # _failure_details is initialized in __init__ with error types
         
         # Update UI
@@ -611,6 +617,8 @@ class FixerTab(QWidget):
         # Store fixed paths for DB update
         self._fixed_paths: list[Path] = []
         self._failed_paths: list[Path] = []
+        # T11: Track first fixed file for auto-selection
+        self._first_fixed_path: Path | None = None
         # _failure_details is initialized in __init__ with error types
         
         # Update UI
@@ -648,6 +656,9 @@ class FixerTab(QWidget):
                 if str(entry["path"]) == file_path:
                     path = entry["path"] if isinstance(entry["path"], Path) else Path(entry["path"])
                     self._fixed_paths.append(path)
+                    # T11: Track first successful file for auto-selection
+                    if not hasattr(self, '_first_fixed_path') or self._first_fixed_path is None:
+                        self._first_fixed_path = path
                     break
         else:
             # Find the entry by matching path directly
@@ -745,6 +756,9 @@ class FixerTab(QWidget):
     
     def _on_fix_finished(self, success_count: int, failure_count: int):
         """Handle finished signal from worker."""
+        # T11: Auto-select first fixed file before removing rows
+        first_fixed_path = getattr(self, '_first_fixed_path', None)
+        
         # Update DB for fixed files
         if self._fixed_paths:
             self._update_db_after_fix(self._fixed_paths)
@@ -752,6 +766,10 @@ class FixerTab(QWidget):
         # Remove fixed files from table
         if self._fixed_paths:
             self._remove_fixed_rows(self._fixed_paths)
+        
+        # T11: Select and scroll to first fixed file if it still exists in table
+        if first_fixed_path is not None:
+            self._select_and_scroll_to_file(first_fixed_path)
         
         # If auto-fix all, clear everything
         if self._worker._auto_fix and self._files_data:
@@ -877,6 +895,31 @@ class FixerTab(QWidget):
         """Show/hide empty state label."""
         if self._empty_label:
             self._empty_label.setVisible(not has_data)
+    
+    def _select_and_scroll_to_file(self, file_path: Path) -> None:
+        """Select the row for the given file and scroll it into view (T11).
+        
+        Args:
+            file_path: Path of the file to select.
+        """
+        file_path_str = str(file_path)
+        for row in range(self._table.rowCount()):
+            filename_item = self._table.item(row, 1)
+            if filename_item:
+                entry_filename = filename_item.text()
+                for entry in self._files_data:
+                    if entry["filename"] == entry_filename and str(entry["path"]) == file_path_str:
+                        # Select and scroll to this row (table is NoSelection by design,
+                        # so current cell + scroll is the row-highlight equivalent)
+                        self._table.setCurrentCell(row, 1)
+                        self._table.scrollTo(self._table.indexFromItem(self._table.item(row, 1)))
+                        return
+    
+    def _on_search_changed(self, text: str):
+        """Handle search box text changes."""
+        self._search_timer.stop()
+        self._search_timer.start(150)
+        self._apply_filter()
     
     def eventFilter(self, obj, event):
         """Handle events for drag-fill on Artist column."""
@@ -1043,10 +1086,4 @@ class FixerTab(QWidget):
         checkbox_item = self._table.item(row, 0)
         if checkbox_item:
             return checkbox_item.data(Qt.ItemDataRole.UserRole)
-        return None
-
-    def _on_search_changed(self, text: str):
-        """Handle search input change with 150ms debounce."""
-        self._search_timer.stop()
-        self._search_timer.start(150)
-    
+        return None    
