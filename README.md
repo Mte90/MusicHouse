@@ -35,16 +35,139 @@ The app automatically detects `fpcalc` on startup and uses it if available.
 
 ## Usage
 
-From the project directory:
+### Setup
 
 ```bash
-cd /home/mte90/Desktop/Prog/MusicHouse
-python3.12 main.py
+uv sync --extra test --extra trash
+```
+
+### Running the application
+
+Three ways to launch MusicHouse:
+
+**1. Installed entry point** (recommended after setup):
+```bash
+uv run musichouse
+```
+
+**2. Direct shim launch** (no install required, preserves daily habit):
+```bash
+./main.py
+```
+
+**3. Python module** (alternative):
+```bash
+uv run python -m musichouse.main
 ```
 
 The configuration (API endpoint, model, key) is set via the Settings dialog in the app.
 
+The API key is stored in plaintext in the local config file (`~/.config/musichouse/config.json` on Linux) with file permissions 0600 for basic security.
+
 The scan directory selection remembers the last used directory.
+
+## Command line
+
+MusicHouse provides a headless CLI for batch operations. Run commands with:
+
+```bash
+uv run musichouse <command> [options]
+```
+
+Or via the Python module:
+
+```bash
+uv run python -m musichouse.cli <command> [options]
+```
+
+### scan
+
+Recursively scan a directory for MP3 files and update the cache.
+
+```bash
+musichouse scan /path/to/music
+```
+
+Output example:
+```
+Scanning: /path/to/music
+Files scanned: 150
+Artists found: 23
+Elapsed: 2.34s
+```
+
+### dedupe
+
+Find duplicate MP3 files using fingerprint mode (if `fpcalc` is available) or metadata mode.
+
+```bash
+musichouse dedupe /path/to/music [--report duplicates.csv]
+```
+
+Options:
+- `--report PATH`: Write a CSV report with columns: group_id, path, similarity_percent, duration
+
+Output example:
+```
+Using fingerprint mode for duplicate detection (stderr)
+
+Group 1:
+  - /music/Artist1/Song.mp3 (Artist1 - Song, 100.0% similar, 180.0s)
+  - /music/Backup/Song.mp3 (Artist1 - Song, 100.0% similar, 180.0s)
+
+Total duplicate groups: 1
+Elapsed: 0.45s
+```
+
+### organize
+
+Analyze folder structure and print classification suggestions (dry-run only, no file operations).
+
+```bash
+musichouse organize /path/to/music [--dry-run]
+```
+
+The `--dry-run` flag is the default and only mode. This command prints:
+- Folder type counts (GENRE_CONTAINER, CORRECT_ARTIST, MISNAMED_ARTIST, MIXED, EMPTY)
+- Suggested renames for misnamed artist folders
+- Mixed artist folder warnings
+- Cached MusicBrainz genres for artists
+
+Output example:
+```
+Analyzing: /path/to/music
+(Dry run - no file operations will be performed)
+
+Folder classifications:
+  GENRE_CONTAINER: 2
+  CORRECT_ARTIST: 15
+  MISNAMED_ARTIST: 3
+  MIXED: 1
+  EMPTY: 0
+
+Suggested renames:
+  Misc → The Beatles
+  Rock → Metallica
+  Pop → Queen
+
+Mixed artist folders (split recommended):
+  Compilation: Artist1, Artist2, Artist3
+```
+
+### version
+
+Print the version:
+
+```bash
+musichouse --version
+# musichouse 0.1.0
+```
+
+### Exit codes
+
+- `0`: Success
+- `1`: Runtime error (prints error message to stderr)
+- `2`: Argparse/usage error (argparse default)
 
 ## Duplicate Detection
 

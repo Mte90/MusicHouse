@@ -28,9 +28,8 @@ class AITab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._layout = QVBoxLayout(self)
-        # Deferred: constructing AIClient() eagerly would call config.get_api_key(),
-        # which hits the OS keyring and prompts the user at startup. Build it on
-        # first use via _get_ai_client() instead.
+        # Deferred: constructing AIClient() eagerly reads config (file I/O) at
+        # startup. Build it on first use via _get_ai_client() instead.
         self._ai_client: AIClient | None = None
         self._artists_loaded = False
         self._all_artists = []  # Store all artists for filtering

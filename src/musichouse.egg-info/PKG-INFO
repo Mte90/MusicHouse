@@ -1,23 +1,20 @@
 Metadata-Version: 2.4
 Name: musichouse
-Version: 0.0.0
+Version: 0.1.0
 Summary: MP3 metadata fixer and AI artist suggestions tool
 Requires-Python: >=3.10
 Description-Content-Type: text/markdown
 License-File: LICENSE
 Requires-Dist: PyQt6>=6.5.0
 Requires-Dist: eyed3>=0.9.0
-Requires-Dist: keyring>=18.0
-Requires-Dist: pytest-cov>=7.1.0
-Requires-Dist: pytest-mock>=3.15.1
-Requires-Dist: pytest-qt>=4.5.0
-Requires-Dist: pytest-timeout>=2.4.0
 Provides-Extra: trash
 Requires-Dist: send2trash>=1.8.0; extra == "trash"
 Provides-Extra: test
 Requires-Dist: pytest>=7.0.0; extra == "test"
-Requires-Dist: pytest-qt>=4.2.0; extra == "test"
-Requires-Dist: pytest-cov>=4.0.0; extra == "test"
+Requires-Dist: pytest-mock>=3.15.1; extra == "test"
+Requires-Dist: pytest-qt>=4.5.0; extra == "test"
+Requires-Dist: pytest-cov>=7.1.0; extra == "test"
+Requires-Dist: pytest-timeout>=2.4.0; extra == "test"
 Dynamic: license-file
 
 # musichouse
@@ -57,14 +54,34 @@ The app automatically detects `fpcalc` on startup and uses it if available.
 
 ## Usage
 
-From the project directory:
+### Setup
 
 ```bash
-cd /home/mte90/Desktop/Prog/MusicHouse
-python3.12 main.py
+uv sync --extra test --extra trash
+```
+
+### Running the application
+
+Three ways to launch MusicHouse:
+
+**1. Installed entry point** (recommended after setup):
+```bash
+uv run musichouse
+```
+
+**2. Direct shim launch** (no install required, preserves daily habit):
+```bash
+./main.py
+```
+
+**3. Python module** (alternative):
+```bash
+uv run python -m musichouse.main
 ```
 
 The configuration (API endpoint, model, key) is set via the Settings dialog in the app.
+
+The API key is stored in plaintext in the local config file (`~/.config/musichouse/config.json` on Linux) with file permissions 0600 for basic security.
 
 The scan directory selection remembers the last used directory.
 

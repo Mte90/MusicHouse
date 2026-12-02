@@ -21,6 +21,7 @@ def fixer_tab(qapp):
     """Create FixerTab instance for testing.
     
     Mocks database access to prevent loading real data.
+    Mocks QMessageBox to prevent blocking dialogs.
     
     Yields:
         FixerTab: FixerTab instance with empty _files_data.
@@ -30,7 +31,8 @@ def fixer_tab(qapp):
     from musichouse.ui.fixer_tab import FixerTab
     
     # Mock LeaderboardCache - patch where it's used (inside the methods)
-    with patch('musichouse.leaderboard_cache.LeaderboardCache') as MockCache:
+    with patch('musichouse.leaderboard_cache.LeaderboardCache') as MockCache, \
+         patch('musichouse.ui.fixer_tab.QMessageBox') as MockMessageBox:
         mock_cache_instance = MagicMock()
         mock_conn = MagicMock()
         mock_cache_instance._get_connection.return_value = mock_conn
@@ -38,6 +40,11 @@ def fixer_tab(qapp):
         mock_cursor.fetchall.return_value = []  # Empty results
         mock_conn.execute.return_value = mock_cursor
         MockCache.return_value = mock_cache_instance
+        
+        # Mock QMessageBox to prevent blocking
+        MockMessageBox.question.return_value = QMessageBox.StandardButton.Yes
+        MockMessageBox.warning.return_value = None
+        MockMessageBox.critical.return_value = None
         
         tab = FixerTab()
         yield tab
@@ -544,7 +551,8 @@ def test_mark_failed_row_unknown_error_default_color(fixer_tab, temp_dir):
 
 def test_fix_selected_empty_files_data_early_return(fixer_tab):
     """Test that fix_selected returns early when _files_data is empty."""
-    with patch("musichouse.ui.fixer_tab.TagFixWorker") as MockWorker:
+    with patch("musichouse.ui.fixer_tab.TagFixWorker") as MockWorker, \
+         patch("musichouse.ui.fixer_tab.QMessageBox"):
         # Ensure no files are loaded (fixture already mocks _load_saved_files)
         assert len(fixer_tab._files_data) == 0
         assert fixer_tab._table.rowCount() == 0
@@ -561,7 +569,8 @@ def test_fix_selected_empty_files_data_early_return(fixer_tab):
 
 def test_auto_fix_all_empty_files_data_early_return(fixer_tab):
     """Test that auto_fix_all returns early when _files_data is empty."""
-    with patch("musichouse.ui.fixer_tab.TagFixWorker") as MockWorker:
+    with patch("musichouse.ui.fixer_tab.TagFixWorker") as MockWorker, \
+         patch("musichouse.ui.fixer_tab.QMessageBox"):
         assert len(fixer_tab._files_data) == 0
         
         fixer_tab.auto_fix_all()
@@ -588,7 +597,8 @@ def test_fix_selected_no_checked_rows_early_return(fixer_tab, temp_dir):
     
     # Don't check any checkboxes
     
-    with patch("musichouse.ui.fixer_tab.TagFixWorker") as MockWorker:
+    with patch("musichouse.ui.fixer_tab.TagFixWorker") as MockWorker, \
+         patch("musichouse.ui.fixer_tab.QMessageBox"):
         fixer_tab.fix_selected()
         
         MockWorker.assert_not_called()

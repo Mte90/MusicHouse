@@ -7,16 +7,6 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-import keyring
-from keyring.errors import PasswordDeleteError
-
-# Keyring configuration
-SERVICE_NAME = "MusicHouse"
-API_KEY_USERNAME = "api_key"
-
-# Fallback storage for when keyring is unavailable
-_fallback_api_key: str | None = None
-
 # Module-level config cache with mtime tracking
 _config_cache: dict | None = None
 _cache_mtime: float | None = None
@@ -101,94 +91,13 @@ def update_config(partial: dict) -> None:
         partial: Dict of field names to values.
     """
     config = _load_config()
-    # Update only the partial fields (don't overwrite api_key from keyring)
     for key, value in partial.items():
-        if key != "api_key":
-            config[key] = value
-        else:
-            # For api_key, update both config and keyring
-            config[key] = value
-            set_api_key_in_keyring(value)
+        config[key] = value
     _save_config(config)
 
 
-def get_api_key_from_keyring() -> str | None:
-    """Get API key from OS keyring.
-    
-    Returns:
-        API key string if found, None otherwise.
-    """
-    # Check fallback first
-    if _fallback_api_key is not None:
-        return _fallback_api_key
-    
-    try:
-        return keyring.get_password(SERVICE_NAME, API_KEY_USERNAME)
-    except Exception:  # noqa: BLE001
-        # Keyring might not be available (e.g., headless system)
-        return None
-
-
-def set_api_key_in_keyring(key: str) -> None:
-    """Store API key in OS keyring.
-    
-    Args:
-        key: API key to store.
-    """
-    global _fallback_api_key
-    try:
-        keyring.set_password(SERVICE_NAME, API_KEY_USERNAME, key)
-        _fallback_api_key = key
-    except Exception:  # noqa: BLE001
-        # Fallback to in-memory storage if keyring is unavailable
-        # This happens in headless environments or when keyring is locked
-        _fallback_api_key = key
-
-
-def delete_api_key_from_keyring() -> None:
-    """Delete API key from OS keyring."""
-    global _fallback_api_key
-    try:
-        keyring.delete_password(SERVICE_NAME, API_KEY_USERNAME)
-    except PasswordDeleteError:
-        # Key doesn't exist, which is fine
-        pass
-    _fallback_api_key = None
-
-
-def _reset_keyring_fallback() -> None:
-    """Reset the keyring fallback (for testing)."""
-    global _fallback_api_key
-    _fallback_api_key = None
-
-
-def _migrate_api_key_from_config(config: dict[str, Any]) -> dict[str, Any]:
-    """Migrate API key from config.json to keyring.
-    
-    If api_key exists in config and is non-empty, move it to keyring
-    and remove it from config dict.
-    
-    Args:
-        config: Configuration dict loaded from JSON.
-        
-    Returns:
-        Config dict with api_key removed (if migrated).
-    """
-    api_key = config.get("api_key", "")
-    if api_key:
-        # Store in keyring
-        set_api_key_in_keyring(api_key)
-        # Remove from config dict
-        config = config.copy()
-        del config["api_key"]
-    return config
-
-
 def load_config() -> dict[str, Any]:
-    """Load configuration from config.json and keyring.
-    
-    API key is retrieved from keyring. Other config values come from config.json.
-    If API key exists in config.json (migration case), it's moved to keyring.
+    """Load configuration from config.json.
     
     Returns:
         Config dict with default values for missing keys.
@@ -206,24 +115,17 @@ def load_config() -> dict[str, Any]:
             merged = DEFAULT_CONFIG.copy()
             merged.update(config)
             config = merged
-
-            # Migrate API key from JSON to keyring if present
-            config = _migrate_api_key_from_config(config)
         except (OSError, json.JSONDecodeError):
             config = DEFAULT_CONFIG.copy()
-
-    # Get API key from keyring
-    api_key = get_api_key_from_keyring()
-    if api_key is not None:
-        config["api_key"] = api_key
-    else:
-        config["api_key"] = DEFAULT_CONFIG["api_key"]
 
     return config
 
 
 def _save_config(config: dict) -> None:
-    """Internal save function used by update_config."""
+    """Internal save function used by update_config.
+    
+    Saves config atomically with 0600 permissions for the API key file.
+    """
     # Validate required fields
     required_fields = ["endpoint", "model", "api_key"]
     for field in required_fields:
@@ -237,10 +139,11 @@ def _save_config(config: dict) -> None:
     config_path = get_config_path()
     config_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Create config dict without api_key for JSON storage
+    # Create config dict for JSON storage (includes api_key now)
     config_for_json = {
         "endpoint": config["endpoint"],
         "model": config["model"],
+        "api_key": config["api_key"],
         "last_directory": config.get("last_directory", ""),
         "exclude_dirs": config.get("exclude_dirs", [".git", "node_modules", ".Trash", "__pycache__"]),
     }
@@ -253,6 +156,8 @@ def _save_config(config: dict) -> None:
     try:
         with os.fdopen(temp_fd, "w", encoding="utf-8") as f:
             json.dump(config_for_json, f, indent=2)
+        # Set secure permissions (0600) before atomic rename
+        os.chmod(temp_path, 0o600)
         # Atomic rename on most filesystems
         os.replace(temp_path, config_path)
     except Exception:
@@ -263,10 +168,9 @@ def _save_config(config: dict) -> None:
 
 
 def save_config(config: dict[str, Any]) -> None:
-    """Save configuration to config.json and keyring.
+    """Save configuration to config.json.
     
-    API key is stored in keyring, not in config.json.
-    Other config values (endpoint, model, last_directory) are saved to config.json.
+    All config values including api_key are saved to config.json with 0600 permissions.
     
     Args:
         config: Configuration dict with endpoint, model, api_key.
@@ -289,16 +193,13 @@ def get_model() -> str:
 
 
 def get_api_key() -> str:
-    """Get API key from keyring (or fallback).
-    
-    This is the ONLY function that calls get_api_key_from_keyring().
-    Other getters (_load_config) do NOT touch the keyring.
+    """Get API key from config.
     
     Returns:
         API key string or empty string if not set.
     """
-    api_key = get_api_key_from_keyring()
-    return api_key if api_key is not None else ""
+    config = _load_config()
+    return config.get("api_key", "")
 
 
 def get_last_directory() -> str:
@@ -315,6 +216,11 @@ def set_model(model: str) -> None:
 
 
 def set_api_key(api_key: str) -> None:
+    """Set API key in config.
+    
+    Args:
+        api_key: API key to store.
+    """
     update_config({"api_key": api_key})
 
 

@@ -2,18 +2,19 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 
 from musichouse import log_setup as logging
 from musichouse.ai_client import AIClient
 from musichouse.leaderboard_cache import LeaderboardCache
 from musichouse.musicbrainz_client import MusicBrainzClient, MusicBrainzError
 from musichouse.organizer import FolderType, analyze_folder_structure
+from musichouse.ui.worker_base import BaseWorker
 
 logger = logging.get_logger(__name__)
 
 
-class OrganizeWorker(QThread):
+class OrganizeWorker(BaseWorker):
     """Worker thread that analyzes folder structure, fetches genres, and gets AI suggestions.
 
     Orchestrates the folder organization analysis pipeline:
@@ -26,7 +27,6 @@ class OrganizeWorker(QThread):
 
     progress = pyqtSignal(str)  # status message
     analysis_finished = pyqtSignal(dict)  # result dict with "moves", "renames", "folders"
-    error = pyqtSignal(str)  # error message
     progress_percent = pyqtSignal(int, int)  # current_index, total_count
 
     def __init__(self, cache: LeaderboardCache, ai_client: AIClient,
@@ -43,13 +43,8 @@ class OrganizeWorker(QThread):
         self._cache = cache
         self._ai_client = ai_client
         self._base_path = base_path
-        self._stop_flag = False
 
-    def stop(self):
-        """Request stop of the worker. Called from GUI thread."""
-        self._stop_flag = True
-
-    def run(self):
+    def run_impl(self):
         """Main orchestration loop for folder organization analysis."""
         try:
             # Step 1: Analyze folder structure
@@ -68,7 +63,7 @@ class OrganizeWorker(QThread):
             sorted_artists = sorted(artists_to_fetch)
             total = len(sorted_artists)
             for i, artist in enumerate(sorted_artists, 1):
-                if self._stop_flag:
+                if self._check_stopped():
                     logger.info("OrganizeWorker stopped by user during genre fetching")
                     self.analysis_finished.emit({})
                     return
@@ -84,7 +79,7 @@ class OrganizeWorker(QThread):
                     artist_genres[artist] = []
 
             # Step 4: Check stop flag before AI call
-            if self._stop_flag:
+            if self._check_stopped():
                 logger.info("OrganizeWorker stopped by user before AI analysis")
                 self.analysis_finished.emit({})
                 return

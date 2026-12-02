@@ -2,11 +2,7 @@
 
 import sys
 
-from PyQt6.QtWidgets import QApplication
-
 from musichouse import log_setup
-from musichouse.ui.main_window import MainWindow
-from musichouse.utils.lock import SingleInstanceLock
 
 # Configure third-party loggers early to suppress noise
 log_setup.configure_third_party_loggers()
@@ -15,9 +11,22 @@ log_setup.configure_third_party_loggers()
 def main() -> int:
     """Launch the MusicHouse application.
     
+    If CLI arguments are provided, run the CLI. Otherwise launch the GUI.
+    
     Returns:
         Exit code (0 for success, 1 for error)
     """
+    # CLI path: any arguments → run CLI (no PyQt6 import)
+    if len(sys.argv) > 1:
+        from musichouse import cli
+        return cli.main(sys.argv[1:])
+    
+    # GUI path: no arguments → launch Qt app
+    from PyQt6.QtWidgets import QApplication
+
+    from musichouse.ui.main_window import MainWindow
+    from musichouse.utils.lock import SingleInstanceLock
+    
     # Acquire single-instance lock
     try:
         SingleInstanceLock()

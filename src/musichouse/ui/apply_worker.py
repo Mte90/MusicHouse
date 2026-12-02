@@ -4,14 +4,15 @@ import os
 import shutil
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 
 from musichouse import log_setup as logging
+from musichouse.ui.worker_base import BaseWorker
 
 logger = logging.get_logger(__name__)
 
 
-class ApplyWorker(QThread):
+class ApplyWorker(BaseWorker):
     """Worker thread that applies file moves and folder renames.
 
     Processes a list of actions (move or rename) suggested by the AI folder
@@ -20,7 +21,6 @@ class ApplyWorker(QThread):
 
     file_applied = pyqtSignal(str, bool, str)  # (path, success, error_message)
     apply_finished = pyqtSignal(int)  # (count of successfully applied actions)
-    error = pyqtSignal(str)  # (error_message)
 
     def __init__(self, actions: list[dict], parent=None):
         """Initialize the worker.
@@ -34,12 +34,7 @@ class ApplyWorker(QThread):
         """
         super().__init__(parent)
         self._actions = actions
-        self._stop_flag = False
         self._applied_count = 0
-
-    def stop(self):
-        """Request stop of the worker. Called from GUI thread."""
-        self._stop_flag = True
 
     def _apply_move(self, src: str, dst: str) -> tuple[bool, str]:
         """Apply a move action, returning (success, error_message).
@@ -73,14 +68,14 @@ class ApplyWorker(QThread):
             logger.error(f"Failed to rename {Path(src).name}: {e}")
             return False, str(e)
 
-    def run(self):
+    def run_impl(self):
         """Apply each action in the list.
 
         Checks stop flag between actions. Emits file_applied per action.
         Emits apply_finished with success count at the end.
         """
         for action in self._actions:
-            if self._stop_flag:
+            if self._check_stopped():
                 logger.info("ApplyWorker stopped by user")
                 break
 

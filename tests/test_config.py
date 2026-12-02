@@ -8,12 +8,8 @@ import pytest
 from musichouse.config import (
     DEFAULT_CONFIG,
     _load_config,
-    _migrate_api_key_from_config,
-    _reset_keyring_fallback,
     _save_config,
-    delete_api_key_from_keyring,
     get_api_key,
-    get_api_key_from_keyring,
     get_config_dir,
     get_config_path,
     get_endpoint,
@@ -23,7 +19,6 @@ from musichouse.config import (
     load_config,
     save_config,
     set_api_key,
-    set_api_key_in_keyring,
     set_endpoint,
     set_exclude_dirs,
     set_last_directory,
@@ -137,7 +132,7 @@ class TestSaveConfig:
     """Tests for _save_config() function."""
 
     def test_save_config_valid(self, temp_dir):
-        """Test _save_config writes valid config."""
+        """Test _save_config writes valid config with 0600 permissions."""
         config_file = temp_dir / "config.json"
         
         with patch('musichouse.config.get_config_path') as mock_path:
@@ -156,7 +151,10 @@ class TestSaveConfig:
             assert config_file.exists()
             content = json.loads(config_file.read_text())
             assert content["endpoint"] == "http://test.com"
-            assert "api_key" not in content  # API key not saved to JSON
+            assert content["api_key"] == "test-key"
+            # Check file permissions are 0600
+            mode = config_file.stat().st_mode & 0o777
+            assert mode == 0o600, f"Expected 0600 permissions, got {oct(mode)}"
 
     def test_save_config_missing_required_field_raises(self, temp_dir):
         """Test _save_config raises ValueError for missing required field."""
@@ -205,99 +203,105 @@ class TestSaveConfig:
                 with pytest.raises(Exception):  # noqa: B017 - testing generic Exception re-raise
                     _save_config(config)
 
+    def test_save_config_api_key_in_json(self, temp_dir):
+        """Test _save_config includes api_key in JSON."""
+        config_file = temp_dir / "config.json"
+        
+        with patch('musichouse.config.get_config_path') as mock_path:
+            mock_path.return_value = config_file
+            
+            config = {
+                "endpoint": "http://test.com",
+                "model": "test-model",
+                "api_key": "my-secret-key",
+            }
+            
+            _save_config(config)
+            
+            content = json.loads(config_file.read_text())
+            assert content["api_key"] == "my-secret-key"
+
 
 # ============================================================================
 # API Key Tests
 # ============================================================================
 
 class TestApiKey:
-    """Tests for API key storage functions."""
+    """Tests for API key storage in config file."""
 
-    def test_set_api_key_in_keyring_success(self):
-        """Test set_api_key_in_keyring stores key successfully."""
-        with patch('musichouse.config.keyring.set_password') as mock_set:
-            _reset_keyring_fallback()
+    def test_set_api_key_saves_to_config(self, temp_dir):
+        """Test set_api_key saves key to config file."""
+        with patch('musichouse.config.get_config_dir', return_value=temp_dir):
+            set_api_key("test-key-123")
             
-            set_api_key_in_keyring("test-key")
-            
-            mock_set.assert_called_once_with("MusicHouse", "api_key", "test-key")
+            config_file = temp_dir / "config.json"
+            assert config_file.exists()
+            content = json.loads(config_file.read_text())
+            assert content["api_key"] == "test-key-123"
 
-    def test_set_api_key_in_keyring_fallback(self):
-        """Test set_api_key_in_keyring uses fallback on failure."""
-        with patch('musichouse.config.keyring.set_password') as mock_set:
-            mock_set.side_effect = Exception("Keyring unavailable")
-            _reset_keyring_fallback()
+    def test_get_api_key_returns_from_config(self, temp_dir):
+        """Test get_api_key returns key from config file."""
+        config_file = temp_dir / "config.json"
+        config_file.write_text(json.dumps({"api_key": "file-stored-key"}))
+        
+        with patch('musichouse.config.get_config_dir', return_value=temp_dir):
+            # Reset cache
+            import musichouse.config as config_module
+            config_module._config_cache = None
+            config_module._cache_mtime = None
             
-            set_api_key_in_keyring("test-key")
+            result = get_api_key()
             
-            # Fallback should be set
-            from musichouse.config import _fallback_api_key
-            assert _fallback_api_key == "test-key"
+            assert result == "file-stored-key"
 
-    def test_get_api_key_from_keyring_success(self):
-        """Test get_api_key_from_keyring returns key."""
-        with patch('musichouse.config.keyring.get_password') as mock_get:
-            mock_get.return_value = "test-key"
+    def test_get_api_key_returns_empty_when_unset(self, temp_dir):
+        """Test get_api_key returns empty string when key not set."""
+        with patch('musichouse.config.get_config_dir', return_value=temp_dir):
+            # Reset cache
+            import musichouse.config as config_module
+            config_module._config_cache = None
+            config_module._cache_mtime = None
             
-            result = get_api_key_from_keyring()
+            result = get_api_key()
             
-            assert result == "test-key"
-
-    def test_get_api_key_from_keyring_returns_none_on_error(self):
-        """Test get_api_key_from_keyring returns None on error."""
-        # Reset fallback first
-        _reset_keyring_fallback()
-        with patch('musichouse.config.keyring.get_password') as mock_get:
-            mock_get.side_effect = Exception("Keyring error")
-            
-            result = get_api_key_from_keyring()
-            
-            assert result is None
-
-    def test_delete_api_key_from_keyring_success(self):
-        """Test delete_api_key_from_keyring deletes key."""
-        with patch('musichouse.config.keyring.delete_password') as mock_delete:
-            _reset_keyring_fallback()
-            
-            delete_api_key_from_keyring()
-            
-            mock_delete.assert_called_once_with("MusicHouse", "api_key")
-
-    def test_delete_api_key_from_keyring_handles_missing(self):
-        """Test delete_api_key_from_keyring handles missing key."""
-        from keyring.errors import PasswordDeleteError
-        with patch('musichouse.config.keyring.delete_password') as mock_delete:
-            mock_delete.side_effect = PasswordDeleteError("Key doesn't exist")
-            _reset_keyring_fallback()
-            
-            # Should not raise
-            delete_api_key_from_keyring()
+            assert result == ""
 
 
 # ============================================================================
-# Migration Tests
+# API Key File Permission Tests
 # ============================================================================
 
-class TestMigration:
-    """Tests for API key migration."""
+class TestApiKeyPermissions:
+    """Tests for API key file permissions (0600)."""
 
-    def test_migrate_api_key_from_config_moves_key(self):
-        """Test _migrate_api_key_from_config moves key to keyring."""
-        with patch('musichouse.config.set_api_key_in_keyring') as mock_set:
-            config = {"api_key": "test-key", "endpoint": "http://test.com"}
+    def test_api_key_file_has_600_permissions(self, temp_dir):
+        """Test that config file with API key has 0600 permissions."""
+        with patch('musichouse.config.get_config_dir', return_value=temp_dir):
+            set_api_key("secret-key")
             
-            result = _migrate_api_key_from_config(config)
-            
-            mock_set.assert_called_once_with("test-key")
-            assert "api_key" not in result
+            config_file = temp_dir / "config.json"
+            mode = config_file.stat().st_mode & 0o777
+            assert mode == 0o600, f"Expected 0600 permissions, got {oct(mode)}"
 
-    def test_migrate_api_key_from_config_no_key(self):
-        """Test _migrate_api_key_from_config does nothing if no key."""
-        config = {"endpoint": "http://test.com"}
-        
-        result = _migrate_api_key_from_config(config)
-        
-        assert "api_key" not in result
+    def test_api_key_round_trip(self, temp_dir):
+        """Test API key can be set and retrieved correctly."""
+        with patch('musichouse.config.get_config_dir', return_value=temp_dir):
+            # Reset cache
+            import musichouse.config as config_module
+            config_module._config_cache = None
+            config_module._cache_mtime = None
+            
+            # Set a key
+            set_api_key("round-trip-test-key")
+            
+            # Reset cache to force reload
+            config_module._config_cache = None
+            config_module._cache_mtime = None
+            
+            # Get the key
+            result = get_api_key()
+            
+            assert result == "round-trip-test-key"
 
 
 # ============================================================================
@@ -311,30 +315,36 @@ class TestLoadSaveConfig:
         """Test load_config returns defaults when file doesn't exist."""
         with patch('musichouse.config.get_config_path') as mock_path:
             mock_path.return_value = temp_dir / "nonexistent.json"
-            with patch('musichouse.config.get_api_key_from_keyring') as mock_key:
-                mock_key.return_value = None
-                
-                result = load_config()
-                
-                assert result["endpoint"] == DEFAULT_CONFIG["endpoint"]
-                assert result["api_key"] == ""
+            
+            # Reset cache
+            import musichouse.config as config_module
+            config_module._config_cache = None
+            config_module._cache_mtime = None
+            
+            result = load_config()
+            
+            assert result["endpoint"] == DEFAULT_CONFIG["endpoint"]
+            assert result["api_key"] == ""
 
-    def test_load_config_with_api_key_in_keyring(self, temp_dir):
-        """Test load_config includes API key from keyring."""
+    def test_load_config_with_api_key_in_file(self, temp_dir):
+        """Test load_config includes API key from config file."""
         config_file = temp_dir / "config.json"
-        config_file.write_text(json.dumps({"endpoint": "http://test.com"}))
+        config_file.write_text(json.dumps({"endpoint": "http://test.com", "api_key": "file-key"}))
         
         with patch('musichouse.config.get_config_path') as mock_path:
             mock_path.return_value = config_file
-            with patch('musichouse.config.get_api_key_from_keyring') as mock_key:
-                mock_key.return_value = "key-from-keyring"
-                
-                result = load_config()
-                
-                assert result["api_key"] == "key-from-keyring"
+            
+            # Reset cache
+            import musichouse.config as config_module
+            config_module._config_cache = None
+            config_module._cache_mtime = None
+            
+            result = load_config()
+            
+            assert result["api_key"] == "file-key"
 
     def test_save_config(self, temp_dir):
-        """Test save_config saves to file."""
+        """Test save_config saves to file including API key."""
         config_file = temp_dir / "config.json"
         
         with patch('musichouse.config.get_config_path') as mock_path:
@@ -350,7 +360,7 @@ class TestLoadSaveConfig:
             assert config_file.exists()
             content = json.loads(config_file.read_text())
             assert content["endpoint"] == "http://test.com"
-            assert "api_key" not in content  # API key not saved to JSON
+            assert content["api_key"] == "test-key"
 
 
 # ============================================================================
@@ -370,14 +380,17 @@ class TestUpdateConfig:
             
             assert config_file.exists()
 
-    def test_update_config_api_key_sets_in_keyring(self, temp_dir):
-        """Test update_config stores API key in keyring."""
+    def test_update_config_api_key_in_file(self, temp_dir):
+        """Test update_config stores API key in config file."""
         with patch('musichouse.config.get_config_path') as mock_path:
             mock_path.return_value = temp_dir / "config.json"
-            with patch('musichouse.config.set_api_key_in_keyring') as mock_set:
-                update_config({"api_key": "new-key"})
-                
-                mock_set.assert_called_once_with("new-key")
+            
+            update_config({"api_key": "new-key"})
+            
+            config_file = temp_dir / "config.json"
+            assert config_file.exists()
+            content = json.loads(config_file.read_text())
+            assert content["api_key"] == "new-key"
 
 
 # ============================================================================
@@ -451,19 +464,28 @@ class TestConvenienceFunctions:
             
             mock_update.assert_called_once_with({"exclude_dirs": [".git", "__pycache__"]})
 
-    def test_get_api_key(self):
-        """Test get_api_key returns key from keyring."""
-        with patch('musichouse.config.get_api_key_from_keyring') as mock_get:
-            mock_get.return_value = "test-key"
+    def test_get_api_key(self, temp_dir):
+        """Test get_api_key returns key from config."""
+        config_file = temp_dir / "config.json"
+        config_file.write_text(json.dumps({"api_key": "test-key"}))
+        
+        with patch('musichouse.config.get_config_dir', return_value=temp_dir):
+            # Reset cache
+            import musichouse.config as config_module
+            config_module._config_cache = None
+            config_module._cache_mtime = None
             
             result = get_api_key()
             
             assert result == "test-key"
 
-    def test_get_api_key_returns_empty_on_none(self):
-        """Test get_api_key returns empty string when keyring returns None."""
-        with patch('musichouse.config.get_api_key_from_keyring') as mock_get:
-            mock_get.return_value = None
+    def test_get_api_key_returns_empty_on_missing(self, temp_dir):
+        """Test get_api_key returns empty string when key not set."""
+        with patch('musichouse.config.get_config_dir', return_value=temp_dir):
+            # Reset cache
+            import musichouse.config as config_module
+            config_module._config_cache = None
+            config_module._cache_mtime = None
             
             result = get_api_key()
             
@@ -475,17 +497,20 @@ class TestConvenienceFunctions:
 # ============================================================================
 def test_set_api_key(temp_dir):
     """Test set_api_key function."""
-    with patch('musichouse.config.get_config_dir', return_value=temp_dir), patch('musichouse.config.get_api_key_from_keyring', return_value=None), patch('musichouse.config.set_api_key_in_keyring') as mock_set:
+    with patch('musichouse.config.get_config_dir', return_value=temp_dir):
         # Set API key
         set_api_key("test-key-123")
         
-        # Verify it's saved to keyring
-        mock_set.assert_called_with("test-key-123")
+        # Verify it's saved to config file
+        config_file = temp_dir / "config.json"
+        assert config_file.exists()
+        content = json.loads(config_file.read_text())
+        assert content["api_key"] == "test-key-123"
 
 
 def test_set_api_key_full_path(temp_dir):
     """Test set_api_key with full integration."""
-    with patch('musichouse.config.get_config_dir', return_value=temp_dir), patch('musichouse.config.get_api_key_from_keyring', return_value=None):
+    with patch('musichouse.config.get_config_dir', return_value=temp_dir):
         # Set API key
         set_api_key("full-test-key")
         
@@ -499,6 +524,7 @@ def test_set_api_key_full_path(temp_dir):
             data = json.load(f)
         assert data["endpoint"] is not None  # Default value
         assert data["model"] is not None  # Default value
+        assert data["api_key"] == "full-test-key"
 
 
 # ============================================================================
@@ -525,21 +551,21 @@ def test_load_config_handles_malformed_json(temp_dir):
 
 def test_get_config_dir_linux(temp_dir):
     """Test get_config_dir on Linux uses XDG_CONFIG_HOME or ~/.config."""
-    with patch('musichouse.config.platform.system', return_value='Linux'), patch('musichouse.config.os.environ', {}), patch('musichouse.config.Path.home', return_value=temp_dir):
+    with patch('musichouse.config.platform.system', return_value='Linux'), patch.dict('musichouse.config.os.environ', {}, clear=True), patch('musichouse.config.Path.home', return_value=temp_dir):
         result = get_config_dir()
         assert str(result) == str(temp_dir / ".config" / "musichouse")
 
 
 def test_get_config_dir_linux_xdg(temp_dir):
     """Test get_config_dir on Linux respects XDG_CONFIG_HOME."""
-    with patch('musichouse.config.platform.system', return_value='Linux'), patch('musichouse.config.os.environ', {'XDG_CONFIG_HOME': str(temp_dir / 'myconfig')}):
+    with patch('musichouse.config.platform.system', return_value='Linux'), patch.dict('musichouse.config.os.environ', {'XDG_CONFIG_HOME': str(temp_dir / 'myconfig')}):
         result = get_config_dir()
         assert str(result) == str(temp_dir / 'myconfig' / 'musichouse')
 
 
 def test_get_config_dir_windows(temp_dir):
     """Test get_config_dir on Windows uses APPDATA."""
-    with patch('musichouse.config.platform.system', return_value='Windows'), patch('musichouse.config.os.environ', {'APPDATA': str(temp_dir / 'AppData')}), patch('musichouse.config.Path.home', return_value=temp_dir):
+    with patch('musichouse.config.platform.system', return_value='Windows'), patch.dict('musichouse.config.os.environ', {'APPDATA': str(temp_dir / 'AppData')}), patch('musichouse.config.Path.home', return_value=temp_dir):
         result = get_config_dir()
         assert str(result) == str(temp_dir / 'AppData' / 'musichouse')
 

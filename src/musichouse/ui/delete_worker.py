@@ -3,14 +3,15 @@
 import os
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 
 from musichouse import log_setup as logging
+from musichouse.ui.worker_base import BaseWorker
 
 logger = logging.get_logger(__name__)
 
 
-class DeleteWorker(QThread):
+class DeleteWorker(BaseWorker):
     """Worker thread that deletes a list of MP3 files.
 
     Tries send2trash first (if installed), falls back to permanent delete.
@@ -19,7 +20,6 @@ class DeleteWorker(QThread):
 
     file_deleted = pyqtSignal(str, bool, str)  # (path, success, error_message)
     deletion_finished = pyqtSignal(int)  # (count of successfully deleted files)
-    error = pyqtSignal(str)  # (error_message)
 
     def __init__(self, paths: list[str], parent=None):
         """Initialize the worker.
@@ -30,12 +30,7 @@ class DeleteWorker(QThread):
         """
         super().__init__(parent)
         self._paths = paths
-        self._stop_flag = False
         self._deleted_count = 0
-
-    def stop(self):
-        """Request stop of the worker. Called from GUI thread."""
-        self._stop_flag = True
 
     def _try_delete(self, path_str: str, path: Path) -> tuple[bool, str]:
         """Try to delete a file, returning (success, error_message).
@@ -67,14 +62,14 @@ class DeleteWorker(QThread):
             logger.error(f"Failed to delete {path.name}: {e}")
             return False, str(e)
 
-    def run(self):
+    def run_impl(self):
         """Delete each file in the list.
 
         Checks stop flag between files. Emits file_deleted per file.
         Emits deletion_finished with success count at the end.
         """
         for path_str in self._paths:
-            if self._stop_flag:
+            if self._check_stopped():
                 logger.info("DeleteWorker stopped by user")
                 break
 

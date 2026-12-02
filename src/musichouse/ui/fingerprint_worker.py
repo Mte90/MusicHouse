@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 
 from musichouse import log_setup as logging
 from musichouse.fingerprint import (
@@ -11,11 +11,12 @@ from musichouse.fingerprint import (
     is_fpcalc_available,
 )
 from musichouse.leaderboard_cache import LeaderboardCache
+from musichouse.ui.worker_base import BaseWorker
 
 logger = logging.get_logger(__name__)
 
 
-class FingerprintWorker(QThread):
+class FingerprintWorker(BaseWorker):
     """Worker thread that fingerprints MP3 files using Chromaprint.
     
     Reads all files from the cache, computes fingerprints for those missing them,
@@ -25,7 +26,6 @@ class FingerprintWorker(QThread):
     progress = pyqtSignal(str)  # status message
     file_done = pyqtSignal(int)  # count of files fingerprinted so far
     fingerprint_finished = pyqtSignal(int)  # total files fingerprinted
-    error = pyqtSignal(str)  # error message
     
     def __init__(self, cache: LeaderboardCache, parent=None):
         """Initialize the worker.
@@ -36,14 +36,9 @@ class FingerprintWorker(QThread):
         """
         super().__init__(parent)
         self._cache = cache
-        self._stop_flag = False
         self._fingerprinted_count = 0
     
-    def stop(self):
-        """Request stop of the worker. Called from GUI thread."""
-        self._stop_flag = True
-    
-    def run(self):
+    def run_impl(self):
         """Main loop: fingerprint all files missing fingerprints."""
         if not is_fpcalc_available():
             self.error.emit("fpcalc not available. Install libchromaprint-tools.")
@@ -55,7 +50,7 @@ class FingerprintWorker(QThread):
         _batch_progress_count = 0
         
         for path_str in paths:
-            if self._stop_flag:
+            if self._check_stopped():
                 logger.info("FingerprintWorker stopped by user")
                 break
             
@@ -84,6 +79,6 @@ class FingerprintWorker(QThread):
                 self.progress.emit(f"Error fingerprinting {path.name}: {e}")
                 logger.warning(f"Failed to fingerprint {path.name}: {e}")
                 # Continue with next file
-    
+        
         self.fingerprint_finished.emit(self._fingerprinted_count)
         logger.info(f"FingerprintWorker completed: {self._fingerprinted_count} files fingerprinted")

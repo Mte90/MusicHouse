@@ -2,20 +2,23 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 
 from musichouse import config
 from musichouse import log_setup as logging
 from musichouse.leaderboard_cache import LeaderboardCache
 from musichouse.tag_writer import write_tags
+from musichouse.ui.worker_base import BaseWorker
 
 logger = logging.get_logger(__name__)
 
 
-class TagFixWorker(QThread):
+class TagFixWorker(BaseWorker):
     """Worker thread for writing tags to multiple files.
     
     Emits signals for progress, file completion, and final results.
+    
+    Note: Uses cancel() instead of stop() for API compatibility with FixerTab.
     """
     
     # Signals
@@ -34,13 +37,12 @@ class TagFixWorker(QThread):
         super().__init__()
         self._files_data = files_data
         self._auto_fix = auto_fix
-        self._cancelled = False
         
     def cancel(self):
         """Request cancellation of the worker."""
-        self._cancelled = True
-        
-    def run(self):
+        self.stop()
+    
+    def run_impl(self):
         """Execute the tag writing in the worker thread."""
         success_count = 0
         failure_count = 0
@@ -51,7 +53,7 @@ class TagFixWorker(QThread):
         
         try:
             for idx, entry in enumerate(self._files_data):
-                if self._cancelled:
+                if self._check_stopped():
                     logger.info("TagFixWorker cancelled by user")
                     break
                     
@@ -135,7 +137,7 @@ class TagFixWorker(QThread):
             cache.close()
 
 
-class TagUpdateWorker(QThread):
+class TagUpdateWorker(BaseWorker):
     """Worker thread for updating database after tag fixes.
     
     This separates DB I/O from the main tag writing worker.
@@ -152,7 +154,7 @@ class TagUpdateWorker(QThread):
         super().__init__()
         self._fixed_paths = fixed_paths
         
-    def run(self):
+    def run_impl(self):
         """Update database to mark files as fixed."""
         try:
             cache = LeaderboardCache(config.get_config_dir())
