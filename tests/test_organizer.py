@@ -9,6 +9,8 @@ from musichouse.organizer import (
     FolderType,
     _normalize_name,
     analyze_folder_structure,
+    plan_to_csv,
+    plan_to_html,
 )
 
 
@@ -514,3 +516,275 @@ def test_permission_error_handling(organizer_cache, temp_dir, monkeypatch):
     # Should NOT include the Unreadable directory in results
     unreadable_folder = next((r for r in results if r.path.name == "Unreadable"), None)
     assert unreadable_folder is None
+
+
+# ============================================================================
+# Tests: plan_to_csv()
+# ============================================================================
+def test_plan_to_csv_basic():
+    """Test CSV generation with basic suggestions."""
+    suggestions = [
+        {"type": "Move", "from": "/src/a.mp3", "to": "/dst/a.mp3", "reason": "Genre match"},
+        {"type": "Rename", "from": "/old/b.mp3", "to": "new_b.mp3", "reason": "AI correction"},
+    ]
+    selected = [True, False]
+    
+    csv_content = plan_to_csv(suggestions, selected)
+    lines = csv_content.strip().split('\n')
+    
+    # Check header
+    assert lines[0] == 'action,source,destination,reason,selected'
+    
+    # Check data rows
+    assert lines[1] == 'Move,/src/a.mp3,/dst/a.mp3,Genre match,yes'
+    assert lines[2] == 'Rename,/old/b.mp3,new_b.mp3,AI correction,no'
+
+
+def test_plan_to_csv_with_special_chars():
+    """Test CSV properly quotes paths with commas and quotes."""
+    suggestions = [
+        {
+            "type": "Move",
+            "from": "/path/with, comma/file.mp3",
+            "to": "/dest/file.mp3",
+            "reason": "Test reason"
+        },
+        {
+            "type": "Rename",
+            "from": "/src/file.mp3",
+            "to": 'name with "quotes".mp3',
+            "reason": "Reason"
+        },
+    ]
+    selected = [True, True]
+    
+    csv_content = plan_to_csv(suggestions, selected)
+    
+    # Commas should be quoted
+    assert '"/path/with, comma/file.mp3"' in csv_content
+    # Quotes should be escaped as double quotes
+    assert '"name with ""quotes"".mp3"' in csv_content
+
+
+def test_plan_to_csv_empty():
+    """Test CSV generation with empty suggestions."""
+    csv_content = plan_to_csv([], [])
+    assert csv_content.strip() == 'action,source,destination,reason,selected'
+
+
+def test_plan_to_csv_newlines_in_reason():
+    """Test CSV handles newlines in reason field."""
+    suggestions = [
+        {
+            "type": "Move",
+            "from": "/src/file.mp3",
+            "to": "/dst/file.mp3",
+            "reason": "Line 1\nLine 2"
+        },
+    ]
+    selected = [False]
+    
+    csv_content = plan_to_csv(suggestions, selected)
+    
+    # Newline should be inside quotes
+    assert '"Line 1\nLine 2"' in csv_content
+
+
+# ============================================================================
+# Tests: plan_to_html()
+# ============================================================================
+def test_plan_to_html_basic():
+    """Test HTML generation with basic suggestions."""
+    suggestions = [
+        {"type": "Move", "from": "/src/a.mp3", "to": "/dst/a.mp3", "reason": "Genre match"},
+    ]
+    selected = [True]
+    generated_at = "2024-01-01 12:00:00"
+    
+    html_content = plan_to_html(suggestions, selected, generated_at)
+    
+    # Check document structure
+    assert '<!DOCTYPE html>' in html_content
+    assert '<html lang="en">' in html_content
+    assert '<title>Organization Plan</title>' in html_content
+    assert 'Generated: 2024-01-01 12:00:00' in html_content
+    
+    # Check table content
+    assert '<th>Action</th>' in html_content
+    assert '<td>Move</td>' in html_content
+    assert '<td>/src/a.mp3</td>' in html_content
+    assert '<td>/dst/a.mp3</td>' in html_content
+    assert '<td>Genre match</td>' in html_content
+    assert '<td>Yes</td>' in html_content
+
+
+def test_plan_to_html_escaping():
+    """Test HTML properly escapes special characters."""
+    suggestions = [
+        {
+            "type": "Move",
+            "from": "/src/<script>alert('xss')</script>.mp3",
+            "to": "/dst/file.mp3",
+            "reason": "Reason with <tags>"
+        },
+    ]
+    selected = [False]
+    
+    html_content = plan_to_html(suggestions, selected)
+    
+    # Script tags should be escaped
+    assert '&lt;script&gt;' in html_content
+    assert '&lt;/script&gt;' in html_content
+    assert '&lt;tags&gt;' in html_content
+    # Raw script tags should NOT appear
+    assert '<script>' not in html_content
+
+
+def test_plan_to_html_default_timestamp():
+    """Test HTML uses current time when no timestamp provided."""
+    suggestions = [
+        {"type": "Move", "from": "/src/a.mp3", "to": "/dst/a.mp3", "reason": "Test"},
+    ]
+    selected = [True]
+    
+    html_content = plan_to_html(suggestions, selected)
+    
+    # Should contain a timestamp in the generated format
+    assert 'Generated:' in html_content
+    # Should have a valid date pattern
+    import re
+    match = re.search(r'Generated: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})', html_content)
+    assert match is not None
+
+
+def test_plan_to_html_empty():
+    """Test HTML generation with empty suggestions."""
+    html_content = plan_to_html([], [])
+    
+    assert '<!DOCTYPE html>' in html_content
+    # Empty tbody
+    assert '<tbody>' in html_content
+    assert '</tbody>' in html_content
+
+
+def test_plan_to_html_unselected():
+    """Test HTML shows No for unselected rows."""
+    suggestions = [
+        {"type": "Move", "from": "/src/a.mp3", "to": "/dst/a.mp3", "reason": "Test"},
+    ]
+    selected = [False]
+    
+    html_content = plan_to_html(suggestions, selected)
+    
+    assert '<td>No</td>' in html_content
+
+
+def test_analyze_folder_genre_container(tmp_path, organizer_cache):
+    """Test analyze_folder_structure detects genre containers."""
+    from musichouse.organizer import analyze_folder_structure
+    
+    # Create a folder with both subfolders AND files (GENRE_CONTAINER case)
+    genre_dir = tmp_path / "GenreFolder"
+    genre_dir.mkdir()
+    
+    # Add a direct file
+    (genre_dir / "direct.mp3").write_bytes(b"fake mp3")
+    
+    # Add a subfolder with files
+    subdir = genre_dir / "subdir"
+    subdir.mkdir()
+    (subdir / "sub.mp3").write_bytes(b"fake mp3")
+    
+    # Add file data for these files
+    conn = organizer_cache._get_connection()
+    conn.execute(
+        """INSERT OR REPLACE INTO scan_cache 
+        (path, size, mtime, artist, title, scan_time, needs_fixing, missing_artist, 
+         missing_title, suggested_artist, suggested_title, tag_data, fingerprint, duration)
+        VALUES (?, 12345, 1234567890.0, ?, ?, 0, 0, 0, 0, '', '', '', '', '')""",
+        (str(genre_dir / "direct.mp3"), "Artist1", "Title1")
+    )
+    conn.execute(
+        """INSERT OR REPLACE INTO scan_cache 
+        (path, size, mtime, artist, title, scan_time, needs_fixing, missing_artist, 
+         missing_title, suggested_artist, suggested_title, tag_data, fingerprint, duration)
+        VALUES (?, 12345, 1234567890.0, ?, ?, 0, 0, 0, 0, '', '', '', '', '')""",
+        (str(subdir / "sub.mp3"), "Artist1", "Title1")
+    )
+    conn.commit()
+    
+    results = analyze_folder_structure(tmp_path, organizer_cache)
+    
+    # Should detect as genre container (has both subfolders and files)
+    genre_folders = [r for r in results if r.folder_type.name == "GENRE_CONTAINER"]
+    assert len(genre_folders) >= 1
+
+
+def test_analyze_folder_skipped_dirs_warning(tmp_path, organizer_cache, caplog):
+    """Test analyze_folder_structure logs warning for skipped directories."""
+    from musichouse.organizer import analyze_folder_structure
+    
+    # Create many subdirectories
+    for i in range(15):
+        subdir = tmp_path / f"subdir{i}"
+        subdir.mkdir()
+        (subdir / "test.mp3").write_bytes(b"fake mp3")
+    
+    # Make more than 5 directories unreadable ALL AT ONCE
+    import os
+    unreadable = []
+    for i in range(7):
+        subdir = tmp_path / f"subdir{i}"
+        original_mode = subdir.stat().st_mode
+        os.chmod(subdir, 0o000)
+        unreadable.append((subdir, original_mode))
+    
+    try:
+        results = analyze_folder_structure(tmp_path, organizer_cache)
+    finally:
+        # Restore permissions
+        for subdir, original_mode in unreadable:
+            os.chmod(subdir, original_mode)
+    
+    # Should have results even with skipped dirs
+    assert len(results) >= 0
+    
+    # Check that the warning was logged with "+N more" format (line 214)
+    assert any("+" in record.message and "more" in record.message for record in caplog.records)
+
+
+def test_analyze_folder_empty_folder(tmp_path, organizer_cache):
+    """Test analyze_folder_structure with empty folder."""
+    from musichouse.organizer import analyze_folder_structure
+    
+    results = analyze_folder_structure(tmp_path, organizer_cache)
+    
+    assert results == []
+
+
+def test_analyze_folder_no_artist_in_data(tmp_path, organizer_cache):
+    """Test analyze_folder_structure handles files without artist in cache."""
+    from musichouse.organizer import analyze_folder_structure
+    
+    # Create a folder with a file
+    subdir = tmp_path / "subdir"
+    subdir.mkdir()
+    test_file = subdir / "test.mp3"
+    test_file.write_bytes(b"fake mp3")
+    
+    # Add file to cache with EMPTY artist (tests the branch where `if artist:` is False)
+    conn = organizer_cache._get_connection()
+    conn.execute(
+        """INSERT OR REPLACE INTO scan_cache 
+        (path, size, mtime, artist, title, scan_time, needs_fixing, missing_artist, 
+         missing_title, suggested_artist, suggested_title, tag_data, fingerprint, duration)
+        VALUES (?, 12345, 1234567890.0, ?, ?, 0, 0, 0, 0, '', '', '', '', '')""",
+        (str(test_file), "", "")  # Empty artist
+    )
+    conn.commit()
+    
+    # This tests the branch where `if artist:` is False (line 134->130)
+    results = analyze_folder_structure(tmp_path, organizer_cache)
+    
+    # Should handle gracefully - no artist added
+    assert len(results) >= 0

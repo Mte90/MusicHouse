@@ -203,44 +203,65 @@ class TestErrorHandling:
 
     @patch('musichouse.ai_client.urllib.request.urlopen')
     def test_call_api_timeout_error(self, mock_urlopen, ai_client_with_key):
-        """Test timeout error handling."""
+        """Test timeout error handling - retries twice then raises."""
+        # TimeoutError triggers retry logic, so we need 3 failures (initial + 2 retries)
         mock_urlopen.side_effect = TimeoutError("Request timed out")
 
+        # After 2 retries (3 total attempts), APITimeoutError is raised
         with pytest.raises(APITimeoutError):
             ai_client_with_key.get_similar_artists("Artist")
+        
+        # Verify 3 attempts were made (initial + 2 retries)
+        assert mock_urlopen.call_count == 3
 
     @patch('musichouse.ai_client.urllib.request.urlopen')
     def test_call_api_url_error(self, mock_urlopen, ai_client_with_key):
         """Test URL error handling (connection refused, DNS failure)."""
         import urllib.error
+        # URLError is not retryable (doesn't match _should_retry_error), so only 1 attempt
         mock_urlopen.side_effect = urllib.error.URLError("Connection refused")
 
         with pytest.raises(APIConnectionError):
             ai_client_with_key.get_similar_artists("Artist")
+        
+        # Verify only 1 attempt (not retryable)
+        assert mock_urlopen.call_count == 1
 
     @patch('musichouse.ai_client.urllib.request.urlopen')
     def test_call_api_connection_refused(self, mock_urlopen, ai_client_with_key):
-        """Test connection refused error handling."""
+        """Test connection refused error handling - not retryable."""
+        # ConnectionRefusedError is not retryable
         mock_urlopen.side_effect = ConnectionRefusedError("Connection refused")
 
         with pytest.raises(APIConnectionError):
             ai_client_with_key.get_similar_artists("Artist")
+        
+        # Verify only 1 attempt (not retryable)
+        assert mock_urlopen.call_count == 1
 
     @patch('musichouse.ai_client.urllib.request.urlopen')
     def test_call_api_connection_error(self, mock_urlopen, ai_client_with_key):
-        """Test connection error handling."""
+        """Test connection error handling - not retryable."""
+        # ConnectionError is not retryable
         mock_urlopen.side_effect = ConnectionError("Network error")
 
         with pytest.raises(APIConnectionError):
             ai_client_with_key.get_similar_artists("Artist")
+        
+        # Verify only 1 attempt (not retryable)
+        assert mock_urlopen.call_count == 1
 
     @patch('musichouse.ai_client.urllib.request.urlopen')
     def test_call_api_os_error(self, mock_urlopen, ai_client_with_key):
-        """Test OS error handling."""
+        """Test OS error handling - not retryable."""
+        # OSError is not retryable
         mock_urlopen.side_effect = OSError("Network unreachable")
 
         with pytest.raises(APIConnectionError):
             ai_client_with_key.get_similar_artists("Artist")
+        
+        # Verify only 1 attempt (not retryable)
+        assert mock_urlopen.call_count == 1
 
     @patch('musichouse.ai_client.urllib.request.urlopen')
     def test_call_api_invalid_json(self, mock_urlopen, ai_client_with_key):
@@ -414,6 +435,9 @@ class TestFallbackApiFailure:
             
             with pytest.raises(APIConnectionError):
                 ai_client_with_key.infer_tags("file.mp3")
+            
+            # Verify only 1 attempt (not retryable)
+            assert mock_urlopen.call_count == 1
 
 
 # ============================================================================
@@ -491,20 +515,26 @@ class TestTimeoutHandling:
     """Tests for timeout handling in API calls."""
 
     def test_timeout_error(self, ai_client_with_key):
-        """Test raises APITimeoutError on timeout."""
+        """Test raises APITimeoutError on timeout after retries."""
         with patch('musichouse.ai_client.urllib.request.urlopen') as mock_urlopen:
             mock_urlopen.side_effect = TimeoutError("Request timed out")
             
             with pytest.raises(APITimeoutError):
                 ai_client_with_key.infer_tags("file.mp3")
+            
+            # Verify 3 attempts were made (initial + 2 retries)
+            assert mock_urlopen.call_count == 3
 
     def test_socket_timeout(self, ai_client_with_key):
-        """Test raises APITimeoutError on socket timeout."""
+        """Test raises APITimeoutError on socket timeout after retries."""
         with patch('musichouse.ai_client.urllib.request.urlopen') as mock_urlopen:
             mock_urlopen.side_effect = TimeoutError("Socket timeout")
             
             with pytest.raises(APITimeoutError):
                 ai_client_with_key.get_similar_artists("Artist")
+            
+            # Verify 3 attempts were made (initial + 2 retries)
+            assert mock_urlopen.call_count == 3
 
 
 # ============================================================================
@@ -713,10 +743,9 @@ class TestAnalyzeFolderOrganization:
         }
         artist_genres = {"Iron Maiden": ["heavy metal"]}
         
-        # Should NOT raise, should return empty results
-        result = ai_client_with_key.analyze_folder_organization(folder_structure, artist_genres)
-        
-        assert result == {"moves": [], "renames": []}
+        # Now raises RuntimeError wrapping APIParseError
+        with pytest.raises(RuntimeError, match="AI analysis failed"):
+            ai_client_with_key.analyze_folder_organization(folder_structure, artist_genres)
 
     @patch('musichouse.ai_client.urllib.request.urlopen')
     def test_analyze_folder_organization_empty_response_returns_empty(self, mock_urlopen, ai_client_with_key):
@@ -739,9 +768,9 @@ class TestAnalyzeFolderOrganization:
         }
         artist_genres = {"Iron Maiden": ["heavy metal"]}
         
-        result = ai_client_with_key.analyze_folder_organization(folder_structure, artist_genres)
-        
-        assert result == {"moves": [], "renames": []}
+        # Now raises RuntimeError wrapping APIParseError
+        with pytest.raises(RuntimeError, match="AI analysis failed"):
+            ai_client_with_key.analyze_folder_organization(folder_structure, artist_genres)
 
     @patch('musichouse.ai_client.urllib.request.urlopen')
     def test_analyze_folder_organization_prompt_includes_data(self, mock_urlopen, ai_client_with_key):
@@ -779,8 +808,8 @@ class TestAnalyzeFolderOrganization:
         assert "Iron Maiden" in user_content
         assert "heavy metal" in user_content
 
-    def test_analyze_folder_organization_api_error_returns_empty(self, ai_client_with_key):
-        """Test analyze_folder_organization returns empty results on API error."""
+    def test_analyze_folder_organization_api_error_raises(self, ai_client_with_key):
+        """Test analyze_folder_organization raises on API error."""
         with patch('musichouse.ai_client.urllib.request.urlopen') as mock_urlopen:
             mock_urlopen.side_effect = Exception("Connection error")
 
@@ -789,10 +818,9 @@ class TestAnalyzeFolderOrganization:
             }
             artist_genres = {"Iron Maiden": ["heavy metal"]}
             
-            # Should NOT raise, should return empty results
-            result = ai_client_with_key.analyze_folder_organization(folder_structure, artist_genres)
-            
-            assert result == {"moves": [], "renames": []}
+            # Now raises RuntimeError on API error
+            with pytest.raises(RuntimeError, match="AI analysis failed"):
+                ai_client_with_key.analyze_folder_organization(folder_structure, artist_genres)
 
 
 # ============================================================================
@@ -916,11 +944,568 @@ def test_extract_result_nested_key_error(ai_client_no_key):
 # ============================================================================
 # Test: analyze_folder_organization edge cases
 # ============================================================================
-def test_analyze_folder_organization_wrong_type(ai_client_no_key):
-    """Test analyze_folder_organization handles wrong result type."""
-    mock_response = MagicMock()
-    mock_response.text = '["not", "a", "dict"]'  # Array instead of dict
+def test_analyze_folder_organization_wrong_type_raises(ai_client_with_key):
+    """Test analyze_folder_organization raises on wrong result type."""
+    # Return a list instead of dict to trigger TypeError
+    with patch.object(ai_client_with_key, '_call_api', return_value=["not", "a", "dict"]), pytest.raises(RuntimeError, match="AI analysis failed"):
+        ai_client_with_key.analyze_folder_organization({}, {})
+
+
+# ============================================================================
+# Test: _should_retry_error function
+# ============================================================================
+class TestShouldRetryError:
+    """Tests for _should_retry_error helper function."""
     
-    with patch.object(ai_client_no_key, '_call_api', return_value=mock_response):
-        result = ai_client_no_key.analyze_folder_organization({}, {})
-        assert result == {"moves": [], "renames": []}
+    def test_should_retry_timeout(self):
+        """Test APITimeoutError triggers retry."""
+        from musichouse.ai_client import _should_retry_error
+        from musichouse.error_handling import APITimeoutError
+        
+        assert _should_retry_error(APITimeoutError("timeout")) is True
+    
+    def test_should_retry_500(self):
+        """Test 500 error triggers retry."""
+        from musichouse.ai_client import _should_retry_error
+        from musichouse.error_handling import APIConnectionError
+        
+        assert _should_retry_error(APIConnectionError("500 Internal Server Error")) is True
+    
+    def test_should_retry_429(self):
+        """Test 429 error triggers retry."""
+        from musichouse.ai_client import _should_retry_error
+        from musichouse.error_handling import APIConnectionError
+        
+        assert _should_retry_error(APIConnectionError("429 Too Many Requests")) is True
+    
+    def test_should_retry_502(self):
+        """Test 502 error triggers retry."""
+        from musichouse.ai_client import _should_retry_error
+        from musichouse.error_handling import APIConnectionError
+        
+        assert _should_retry_error(APIConnectionError("502 Bad Gateway")) is True
+    
+    def test_should_retry_503(self):
+        """Test 503 error triggers retry."""
+        from musichouse.ai_client import _should_retry_error
+        from musichouse.error_handling import APIConnectionError
+        
+        assert _should_retry_error(APIConnectionError("503 Service Unavailable")) is True
+    
+    def test_should_retry_504(self):
+        """Test 504 error triggers retry."""
+        from musichouse.ai_client import _should_retry_error
+        from musichouse.error_handling import APIConnectionError
+        
+        assert _should_retry_error(APIConnectionError("504 Gateway Timeout")) is True
+    
+    def test_should_not_retry_400(self):
+        """Test 400 error does NOT trigger retry."""
+        from musichouse.ai_client import _should_retry_error
+        from musichouse.error_handling import APIConnectionError
+        
+        assert _should_retry_error(APIConnectionError("400 Bad Request")) is False
+    
+    def test_should_not_retry_401(self):
+        """Test 401 error does NOT trigger retry."""
+        from musichouse.ai_client import _should_retry_error
+        from musichouse.error_handling import APIConnectionError
+        
+        assert _should_retry_error(APIConnectionError("401 Unauthorized")) is False
+    
+    def test_should_not_retry_403(self):
+        """Test 403 error does NOT trigger retry."""
+        from musichouse.ai_client import _should_retry_error
+        from musichouse.error_handling import APIConnectionError
+        
+        assert _should_retry_error(APIConnectionError("403 Forbidden")) is False
+    
+    def test_should_not_retry_other_errors(self):
+        """Test other errors do NOT trigger retry."""
+        from musichouse.ai_client import _should_retry_error
+        from musichouse.error_handling import APIConnectionError
+        
+        assert _should_retry_error(APIConnectionError("Some other error")) is False
+
+
+# ============================================================================
+# Test: Retry logic with HTTP 5xx/429
+# ============================================================================
+class TestRetryLogic:
+    """Tests for retry logic with HTTP errors."""
+    
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    @patch('musichouse.ai_client.time.sleep')
+    def test_retry_503_then_success(self, mock_sleep, mock_urlopen, ai_client_with_key):
+        """Test retry on 503 error then success."""
+        import urllib.error
+        from unittest.mock import MagicMock
+        
+        # First two attempts fail with 503, third succeeds
+        mock_headers = MagicMock()
+        mock_503 = urllib.error.HTTPError("http://test", 503, "Service Unavailable", {}, mock_headers)
+        mock_503.read = lambda: b"Service Unavailable"
+        
+        # Setup: first two calls raise HTTPError, third returns success via context manager
+        attempt_count = [0]
+        def side_effect(*args, **kwargs):
+            attempt_count[0] += 1
+            if attempt_count[0] <= 2:
+                raise mock_503
+            # For success, return a context manager that returns the mock response
+            mock_cm = MagicMock()
+            mock_response = MagicMock()
+            mock_response.read.return_value = b'{"choices": [{"message": {"content": "{\\"artist\\": \\"Test\\"}"}}]}'
+            mock_cm.__enter__.return_value = mock_response
+            return mock_cm
+        
+        mock_urlopen.side_effect = side_effect
+        
+        ai_client_with_key.get_similar_artists("Artist")
+        
+        # Verify 3 attempts were made
+        assert mock_urlopen.call_count == 3
+    
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    @patch('musichouse.ai_client.time.sleep')
+    def test_retry_429_with_retry_after(self, mock_sleep, mock_urlopen, ai_client_with_key):
+        """Test retry honors Retry-After header."""
+        import urllib.error
+        from unittest.mock import MagicMock
+        
+        # Create 429 error with Retry-After header
+        mock_headers = MagicMock()
+        mock_headers.get = lambda key: '2' if key == 'Retry-After' else None
+        
+        mock_429 = urllib.error.HTTPError("http://test", 429, "Too Many Requests", {}, mock_headers)
+        mock_429.read = lambda: b"Rate limited"
+        
+        # Setup: first call raises HTTPError, second returns success
+        attempt_count = [0]
+        def side_effect(*args, **kwargs):
+            attempt_count[0] += 1
+            if attempt_count[0] == 1:
+                raise mock_429
+            # For success, return a context manager that returns the mock response
+            mock_cm = MagicMock()
+            mock_response = MagicMock()
+            mock_response.read.return_value = b'{"choices": [{"message": {"content": "{\\"artist\\": \\"Test\\"}"}}]}'
+            mock_cm.__enter__.return_value = mock_response
+            return mock_cm
+        
+        mock_urlopen.side_effect = side_effect
+        
+        ai_client_with_key.get_similar_artists("Artist")
+        
+        # Verify 2 attempts were made
+        assert mock_urlopen.call_count == 2
+        # Verify sleep was called
+        assert mock_sleep.called
+    
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    def test_no_retry_400(self, mock_urlopen, ai_client_with_key):
+        """Test 400 error does not retry."""
+        import urllib.error
+        
+        mock_400 = urllib.error.HTTPError("http://test", 400, "Bad Request", {}, MagicMock())
+        mock_400.read = lambda: b"Bad Request"
+        mock_urlopen.side_effect = mock_400
+        
+        with pytest.raises(APIConnectionError):
+            ai_client_with_key.get_similar_artists("Artist")
+        
+        # Verify only 1 attempt
+        assert mock_urlopen.call_count == 1
+    
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    def test_no_retry_401(self, mock_urlopen, ai_client_with_key):
+        """Test 401 error does not retry."""
+        import urllib.error
+        
+        mock_401 = urllib.error.HTTPError("http://test", 401, "Unauthorized", {}, MagicMock())
+        mock_401.read = lambda: b"Unauthorized"
+        mock_urlopen.side_effect = mock_401
+        
+        with pytest.raises(APIConnectionError):
+            ai_client_with_key.get_similar_artists("Artist")
+        
+        # Verify only 1 attempt
+        assert mock_urlopen.call_count == 1
+
+
+# ============================================================================
+# Test: Cancellation handling
+# ============================================================================
+class TestCancellation:
+    """Tests for cancellation handling during retries."""
+    
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    def test_cancelled_during_timeout_retry(self, mock_urlopen, ai_client_with_key):
+        """Test cancellation during timeout retry."""
+        # Always cancel
+        def is_cancelled():
+            return True
+        
+        # First attempt times out, then cancelled
+        mock_urlopen.side_effect = TimeoutError("timeout")
+        
+        with pytest.raises(APIConnectionError, match="cancelled"):
+            ai_client_with_key._call_api("Test prompt", is_cancelled=is_cancelled)
+        
+        # Verify at least one attempt was made
+        assert mock_urlopen.call_count >= 1
+    
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    def test_cancelled_during_503_retry(self, mock_urlopen, ai_client_with_key):
+        """Test cancellation during 503 retry."""
+        import urllib.error
+        from unittest.mock import MagicMock
+        
+        # Always cancel
+        def is_cancelled():
+            return True
+        
+        mock_headers = MagicMock()
+        mock_503 = urllib.error.HTTPError("http://test", 503, "Service Unavailable", {}, mock_headers)
+        mock_503.read = lambda: b"Service Unavailable"
+        mock_urlopen.side_effect = mock_503
+        
+        with pytest.raises(APIConnectionError, match="cancelled"):
+            ai_client_with_key._call_api("Test prompt", is_cancelled=is_cancelled)
+
+
+# ============================================================================
+# Test: Usage logging
+# ============================================================================
+class TestUsageLogging:
+    """Tests for token usage logging."""
+    
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    def test_usage_logged_on_success(self, mock_urlopen, ai_client_with_key, caplog):
+        """Test token usage is logged on successful response."""
+        mock_response = MagicMock()
+        api_response = {
+            "choices": [{"message": {"content": '{"artist": "Test"}'}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        }
+        mock_response.read.return_value = json.dumps(api_response).encode('utf-8')
+        mock_urlopen.return_value.__enter__.return_value = mock_response
+        
+        with caplog.at_level("INFO"):
+            ai_client_with_key.infer_tags("Test Artist - Test Title.mp3")
+        
+        assert "Token usage" in caplog.text
+        assert "prompt=" in caplog.text
+        assert "completion=" in caplog.text
+
+
+# ============================================================================
+# Test: HTTP error body handling
+# ============================================================================
+class TestHttpErrorBody:
+    """Tests for HTTP error body extraction."""
+    
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    def test_error_body_included_in_message(self, mock_urlopen, ai_client_with_key, caplog):
+        """Test HTTP error body is included in error message."""
+        import urllib.error
+        
+        mock_error = urllib.error.HTTPError("http://test", 500, "Internal Server Error", {}, MagicMock())
+        mock_error.read = lambda: b'{"error": "Something went wrong"}'
+        mock_urlopen.side_effect = mock_error
+        
+        with pytest.raises(APIConnectionError):
+            ai_client_with_key.infer_tags("Test")
+        
+        # Error message should include body excerpt
+        assert "Something went wrong" in caplog.text
+    
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    def test_error_body_read_failure(self, mock_urlopen, ai_client_with_key):
+        """Test graceful handling when error body read fails."""
+        import urllib.error
+        from unittest.mock import MagicMock
+        
+        mock_error = urllib.error.HTTPError("http://test", 500, "Internal Server Error", {}, MagicMock())
+        mock_error.read = lambda: (_ for _ in ()).throw(Exception("Cannot read"))
+        mock_urlopen.side_effect = mock_error
+        
+        # Should still raise, just without body
+        with pytest.raises(APIConnectionError):
+            ai_client_with_key.infer_tags("Test")
+
+
+# ============================================================================
+# Test: _extract_result with content=None
+# ============================================================================
+class TestExtractResultContentNone:
+    """Tests for _extract_result when content is None."""
+    
+    def test_extract_result_content_is_none(self, ai_client_no_key):
+        """Test _extract_result raises when content is null."""
+        mock_response = {
+            "choices": [{"message": {"content": None}}]
+        }
+        
+        with pytest.raises(APIParseError, match="content is null"):
+            ai_client_no_key._extract_result(mock_response)
+
+
+# ============================================================================
+# Test: analyze_folder_organization truncation
+# ============================================================================
+class TestAnalyzeFolderTruncation:
+    """Tests for analyze_folder_organization truncation logic."""
+    
+    def test_truncation_notice_included_in_prompt(self, ai_client_with_key):
+        """Test truncation notice is included when folders exceed 20 files."""
+        # Create folder structure with more than 20 files
+        large_folder = {
+            "/music/Large": [{"file": f"song{i}.mp3", "artist": "Artist"} for i in range(25)]
+        }
+        genres = {"Artist": ["rock"]}
+        
+        # Mock _call_api to capture the prompt
+        captured_prompt = None
+        def capture_prompt(prompt, *args):
+            nonlocal captured_prompt
+            captured_prompt = prompt
+            return {"moves": [], "renames": []}
+        
+        with patch.object(ai_client_with_key, '_call_api', side_effect=capture_prompt):
+            ai_client_with_key.analyze_folder_organization(large_folder, genres)
+        
+        # Check that truncation notice is in the prompt
+        assert "5 file(s) omitted" in captured_prompt
+        assert "/music/Large" in captured_prompt
+    
+    def test_no_truncation_notice_when_under_limit(self, ai_client_with_key):
+        """Test no truncation notice when folders are under 20 files."""
+        small_folder = {
+            "/music/Small": [{"file": f"song{i}.mp3", "artist": "Artist"} for i in range(10)]
+        }
+        genres = {"Artist": ["rock"]}
+        
+        captured_prompt = None
+        def capture_prompt(prompt, *args):
+            nonlocal captured_prompt
+            captured_prompt = prompt
+            return {"moves": [], "renames": []}
+        
+        with patch.object(ai_client_with_key, '_call_api', side_effect=capture_prompt):
+            ai_client_with_key.analyze_folder_organization(small_folder, genres)
+        
+        # Check that no truncation notice is in the prompt
+        assert "omitted" not in captured_prompt
+
+
+# ============================================================================
+# Test: APIKeyError in get_similar_artists_json
+# ============================================================================
+class TestApiKeyErrorSimilarArtistsJson:
+    """Tests for APIKeyError in get_similar_artists_json."""
+    
+    def test_get_similar_artists_json_raises_api_key_error(self, ai_client_no_key):
+        """Test get_similar_artists_json raises APIKeyError when no API key."""
+        from musichouse.error_handling import APIKeyError
+        
+        with pytest.raises(APIKeyError, match="No API key configured"):
+            ai_client_no_key.get_similar_artists_json("Artist")
+    
+    def test_get_similar_artists_json_with_genres(self, ai_client_with_key):
+        """Test get_similar_artists_json includes genres in prompt."""
+        mock_response = MagicMock()
+        api_response = {
+            "choices": [{"message": {"content": '[{"artist": "Test", "reason": "Similar"}]'}}]
+        }
+        mock_response.read.return_value = json.dumps(api_response).encode('utf-8')
+        
+        with patch('musichouse.ai_client.urllib.request.urlopen') as mock_urlopen:
+            mock_urlopen.return_value.__enter__.return_value = mock_response
+            result = ai_client_with_key.get_similar_artists_json("Artist", genres=["rock", "metal"])
+        
+        assert len(result) == 1
+        assert result[0]["artist"] == "Test"
+        assert result[0]["reason"] == "Similar"
+
+
+# ============================================================================
+# Test: max_tokens configuration
+# ============================================================================
+class TestMaxTokens:
+    """Tests for max_tokens configuration."""
+    
+    def test_max_tokens_default(self, ai_client_with_key):
+        """Test default max_tokens is 2000."""
+        assert ai_client_with_key.max_tokens == 2000
+    
+    def test_max_tokens_custom(self):
+        """Test custom max_tokens."""
+        with patch('musichouse.ai_client.config.get_api_key', return_value='fake'), \
+             patch('musichouse.ai_client.config.get_endpoint', return_value='http://test'), \
+             patch('musichouse.ai_client.config.get_model', return_value='test'):
+            client = AIClient(max_tokens=4000)
+            assert client.max_tokens == 4000
+
+
+# ============================================================================
+# Test: Remaining retry edge paths (invalid Retry-After, network error
+# subclasses with retryable codes, cancellations, None fallbacks)
+# ============================================================================
+class TestRetryEdgePaths:
+    """Edge paths of the retry logic not covered by TestRetryLogic."""
+
+    def test_should_retry_non_api_error(self):
+        """Non-API exceptions are never retryable, even with 5xx text."""
+        from musichouse.ai_client import _should_retry_error
+
+        assert _should_retry_error(ValueError("503 Service Unavailable")) is False
+
+    def test_infer_tags_none_fallback(self, ai_client_with_key):
+        """infer_tags returns Unknown pair when the API yields nothing."""
+        with patch.object(ai_client_with_key, "_call_api", return_value=None):
+            assert ai_client_with_key.infer_tags("song.mp3") == {
+                "artist": "Unknown",
+                "title": "Unknown",
+            }
+
+    def test_get_similar_artists_none_fallback(self, ai_client_with_key):
+        """get_similar_artists returns empty list on None result."""
+        with patch.object(ai_client_with_key, "_call_api", return_value=None):
+            assert ai_client_with_key.get_similar_artists("Artist") == []
+
+    def test_get_artist_genres_none_fallback(self, ai_client_with_key):
+        """get_artist_genres returns empty list on None result."""
+        with patch.object(ai_client_with_key, "_call_api", return_value=None):
+            assert ai_client_with_key.get_artist_genres("Artist") == []
+
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    @patch('musichouse.ai_client.time.sleep')
+    def test_retry_after_invalid_value_uses_backoff(self, mock_sleep, mock_urlopen, ai_client_with_key):
+        """An unparseable Retry-After header falls back to exponential backoff."""
+        import urllib.error
+        from unittest.mock import MagicMock
+
+        mock_headers = MagicMock()
+        mock_headers.get = lambda key: 'soon' if key == 'Retry-After' else None
+        mock_503 = urllib.error.HTTPError("http://test", 503, "Service Unavailable", {}, mock_headers)
+        mock_503.read = lambda: b"Service Unavailable"
+
+        attempt_count = [0]
+
+        def side_effect(*args, **kwargs):
+            attempt_count[0] += 1
+            if attempt_count[0] == 1:
+                raise mock_503
+            mock_cm = MagicMock()
+            mock_response = MagicMock()
+            mock_response.read.return_value = b'{"choices": [{"message": {"content": "{\\"artist\\": \\"Test\\"}"}}]}'
+            mock_cm.__enter__.return_value = mock_response
+            return mock_cm
+
+        mock_urlopen.side_effect = side_effect
+
+        ai_client_with_key.get_similar_artists("Artist")
+
+        assert mock_urlopen.call_count == 2
+        assert mock_sleep.called
+
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    def test_cancelled_during_urlerror(self, mock_urlopen, ai_client_with_key):
+        """Cancellation wins over the URLError retry."""
+        import urllib.error
+
+        mock_urlopen.side_effect = urllib.error.URLError("connection aborted: 503")
+
+        with pytest.raises(APIConnectionError, match="cancelled"):
+            ai_client_with_key._call_api("prompt", is_cancelled=lambda: True)
+
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    @patch('musichouse.ai_client.time.sleep')
+    def test_urlerror_retryable_then_success(self, mock_sleep, mock_urlopen, ai_client_with_key):
+        """URLError carrying a retryable status in the reason is retried."""
+        import urllib.error
+        from unittest.mock import MagicMock
+
+        attempt_count = [0]
+
+        def side_effect(*args, **kwargs):
+            attempt_count[0] += 1
+            if attempt_count[0] == 1:
+                raise urllib.error.URLError("connection aborted: 503 Service Unavailable")
+            mock_cm = MagicMock()
+            mock_response = MagicMock()
+            mock_response.read.return_value = b'{"choices": [{"message": {"content": "{\\"artist\\": \\"Test\\"}"}}]}'
+            mock_cm.__enter__.return_value = mock_response
+            return mock_cm
+
+        mock_urlopen.side_effect = side_effect
+
+        ai_client_with_key.get_similar_artists("Artist")
+
+        assert mock_urlopen.call_count == 2
+        assert mock_sleep.called
+
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    def test_cancelled_during_connection_refused(self, mock_urlopen, ai_client_with_key):
+        """Cancellation wins over the ConnectionRefusedError retry."""
+        mock_urlopen.side_effect = ConnectionRefusedError("refused (503)")
+
+        with pytest.raises(APIConnectionError, match="cancelled"):
+            ai_client_with_key._call_api("prompt", is_cancelled=lambda: True)
+
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    @patch('musichouse.ai_client.time.sleep')
+    def test_connection_refused_retryable_then_success(self, mock_sleep, mock_urlopen, ai_client_with_key):
+        """ConnectionRefusedError carrying a retryable status is retried."""
+        from unittest.mock import MagicMock
+
+        attempt_count = [0]
+
+        def side_effect(*args, **kwargs):
+            attempt_count[0] += 1
+            if attempt_count[0] == 1:
+                raise ConnectionRefusedError("refused by peer: 503")
+            mock_cm = MagicMock()
+            mock_response = MagicMock()
+            mock_response.read.return_value = b'{"choices": [{"message": {"content": "{\\"artist\\": \\"Test\\"}"}}]}'
+            mock_cm.__enter__.return_value = mock_response
+            return mock_cm
+
+        mock_urlopen.side_effect = side_effect
+
+        ai_client_with_key.get_similar_artists("Artist")
+
+        assert mock_urlopen.call_count == 2
+
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    def test_cancelled_during_connection_error(self, mock_urlopen, ai_client_with_key):
+        """Cancellation wins over the generic ConnectionError retry."""
+        mock_urlopen.side_effect = ConnectionError("reset by peer: 503")
+
+        with pytest.raises(APIConnectionError, match="cancelled"):
+            ai_client_with_key._call_api("prompt", is_cancelled=lambda: True)
+
+    @patch('musichouse.ai_client.urllib.request.urlopen')
+    @patch('musichouse.ai_client.time.sleep')
+    def test_connection_error_retryable_then_success(self, mock_sleep, mock_urlopen, ai_client_with_key):
+        """Generic ConnectionError carrying a retryable status is retried."""
+        from unittest.mock import MagicMock
+
+        attempt_count = [0]
+
+        def side_effect(*args, **kwargs):
+            attempt_count[0] += 1
+            if attempt_count[0] == 1:
+                raise ConnectionError("reset by peer: 503")
+            mock_cm = MagicMock()
+            mock_response = MagicMock()
+            mock_response.read.return_value = b'{"choices": [{"message": {"content": "{\\"artist\\": \\"Test\\"}"}}]}'
+            mock_cm.__enter__.return_value = mock_response
+            return mock_cm
+
+        mock_urlopen.side_effect = side_effect
+
+        ai_client_with_key.get_similar_artists("Artist")
+
+        assert mock_urlopen.call_count == 2

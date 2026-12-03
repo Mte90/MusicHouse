@@ -26,10 +26,11 @@ class SuggestWorker(BaseWorker):
     error = pyqtSignal(str, str)
     finished = pyqtSignal()
     
-    def __init__(self, seeds: list[str], ai_client):
+    def __init__(self, seeds: list[str], ai_client, genres_map: dict[str, list[str]] | None = None):
         super().__init__()
         self._seeds = seeds
         self._ai_client = ai_client
+        self._genres_map = genres_map or {}
     
     def run_impl(self):
         """Execute batch suggestions in background thread."""
@@ -41,7 +42,9 @@ class SuggestWorker(BaseWorker):
             self.progress.emit(seed)
             
             try:
-                suggestions = self._ai_client.get_similar_artists_json(seed)
+                # Get genres for this seed if available
+                genres = self._genres_map.get(seed)
+                suggestions = self._ai_client.get_similar_artists_json(seed, genres=genres)
                 self.seed_result.emit(seed, suggestions)
             except Exception as e:  # noqa: BLE001
                 error_msg = str(e)

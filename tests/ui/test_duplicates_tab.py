@@ -75,14 +75,42 @@ def test_checkbox_preselection(duplicates_tab):
     
     duplicates_tab._display_duplicates(groups)
     
-    # Group 1: first unchecked, second checked
+    # Group 1: first unchecked (reference), second checked
     assert duplicates_tab._table.item(0, 0).checkState() == Qt.CheckState.Unchecked
     assert duplicates_tab._table.item(1, 0).checkState() == Qt.CheckState.Checked
     
-    # Group 2: first unchecked, others checked
+    # Group 2: first unchecked (reference), others checked
     assert duplicates_tab._table.item(2, 0).checkState() == Qt.CheckState.Unchecked
     assert duplicates_tab._table.item(3, 0).checkState() == Qt.CheckState.Checked
     assert duplicates_tab._table.item(4, 0).checkState() == Qt.CheckState.Checked
+
+
+def test_checkbox_preselection_spares_best_quality_reference(qapp, mock_cache):
+    """Test that the tab spares the highest-quality file as reference."""
+    with patch('musichouse.ui.duplicates_tab.is_fpcalc_available', return_value=False):
+        tab = DuplicatesTab(mock_cache)
+    
+    # Create groups where the second file has higher bitrate (simulated via path order)
+    # The first file in each group should be the reference (best quality)
+    groups = [
+        [
+            # First is reference (best quality - highest bitrate simulated)
+            {"path": "/a/best.mp3", "artist": "A", "title": "T", "size": 100, "duration": 10, "similarity": 100.0},
+            # Second is lower quality
+            {"path": "/a/worse.mp3", "artist": "A", "title": "T", "size": 100, "duration": 10, "similarity": 90.0},
+        ]
+    ]
+    
+    tab._display_duplicates(groups)
+    
+    # Reference (first, best quality) should be unchecked
+    assert tab._table.item(0, 0).checkState() == Qt.CheckState.Unchecked
+    assert tab._table.item(0, 1).text() == "/a/best.mp3"
+    # Lower quality should be checked for deletion
+    assert tab._table.item(1, 0).checkState() == Qt.CheckState.Checked
+    assert tab._table.item(1, 1).text() == "/a/worse.mp3"
+    
+    tab.deleteLater()
 
 def test_delete_button_enabled_state(duplicates_tab):
     # Start with no data

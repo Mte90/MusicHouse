@@ -2,6 +2,70 @@
 
 Last updated: 2026-10-05. (File recreated after external deletion; completed history not restored.)
 
+## Batch 2026-12-03 — CHIUSO: 1102 test verdi, ruff pulito, launch ok, TOTAL 95%
+
+- R1✅(ricerca AI) T22✅ T23✅ T24✅ T25✅ T26✅ T27✅ T29✅ T30✅ + chiusura coverage (2 lane + passaggio inline orchestrator).
+- Coverage finale: ai_client 97% · undo 97% · fixer_repository 100% · fixer_dialogs 100% · organizer 95% — sopra barra. Documentate sotto barra: fixer_tab Miss=3 e fixer_table Miss=13 (wrapper difensivi/compat, giustificati), duplicates 92% (fixture mp3 senza audio_properties reali — limite storico).
+- Fix strutturali del batch: send2trash promosso a dipendenza runtime (l'extra `trash` è stato la causa di DUE rotture venv per sync senza extra — eliminato, README aggiornato); allineato il gestore ConnectionRefusedError agli altri handler (il suo ramo retry era morto per costruzione, il messaggio scartava il codice di stato).
+- Le scuse "pytest-cov + mocking" e "pre-existing failures" delle lane sono state smontate entrambe dalla ground truth orchestrator (fixer_dialogs 100% nella suite completa; i falliti erano la race con la lane in volo).
+
+### Ultima in coda: T28 i18n
+
+- Ground truth orchestrator: 1 test fallito (mock firma `genres` — fixato), 6 lint autofissati, bench 12k apply_filter 0,003s (~100×).
+- Cancello <600 righe DICHIARATO NON RAGGIUNTO: fixer_tab 722 righe fisiche ma 383 statement (era 426 pre-T22) — dopo forward di compat e lettura modello, il conteggio righe ha perso significato; coesione e statement calano. Non si insegue più.
+- Coverage residua del batch (in chiusura): undo 54%→(test in-process, i CLI girano in subprocess invisibili alla coverage), ai_client 76%→retry/batching, fixer_table 93%, duplicates 90%, organizer 92%, fixer_repository 96%.
+
+### In volo: chiusura coverage core (ses_dc4eb2e53ffe) ∥ T25 UX fixer (ses_dc4eae6f1ffe)
+- T25 = filtro cartella + Fix&Next + dry-run anteprima Auto-Fix + pulsante Undo Last Fix + copertura fixer_tab/table a barra.
+
+### Coda: T28 i18n (ULTIMA, dopo T25)
+
+### T29 [Wave 1bis, fixer, DA R1]: fix critici lato AI (sicurezza + error path)
+1. Contenimento percorsi LLM in ApplyWorker (base_path, reject fuori-libreria e destinazioni esistenti) — apply_worker.py:46-51, organize_tab.py:35,245-263.
+2. Attrità segnale error SuggestWorker (2 arg) vs slot _on_suggest_error (1 arg) → TypeError silenzioso; fallback no-key restituisce dict dove serve list (ai_client.py:274-280 vs 65-66) → fail-fast tipizzato con messaggio "set API key".
+3. Test connessione senza chiave → fallire, non "Connected ✓" (settings_dialog.py:193-199, ai_client.py:83-96).
+4. Refresh client Organize su settings_saved (main_window.py:234-236,342; pattern ai_tab.py:151-159).
+5. Organize: propagare l'errore AI invece di "Analysis complete." vuoto (ai_client.py:270-272, organize_worker.py:93-113, slot esiste organize_tab.py:221-225).
+6. Cosmetico: bottone duplicato ai_tab.py:73-76.
+File: apply_worker, organize_tab/worker, suggest_worker, ai_tab, ai_client, settings_dialog, main_window + test. NIENTE cli.py (T23) né fixer (T22).
+
+### T30 [Wave 2, dopo T29 — condivide ai_client.py]: robustezza/qualità AI
+- Retry/backoff + lettura body errore + log usage (pattern musicbrainz_client.py:139-152); max_tokens; generi MB nel prompt suggest; prompt organize limitato (top-N per cartella); batching seed con fallback per-seed; wiring cache similar_artists nel flusso Get Similar; riuso connessione cache per seed.
+
+### Vincoli wave (invariati) fixer_chain seriale T22→T24→T25 (stessi file); T28 i18n per ULTIMA (wrappa tutte le UI); ogni lane = cancelli meccanici + evidenza git; ground truth orchestrator tra le wave; MAI stash/reset; una sessione viva per scope.
+
+### R1 [Wave 1, explorer, READ-ONLY]: ricerca miglioramenti parte AI
+- Analizza ai_client.py, ai_tab.py, suggest_worker.py, organizer.py, musicbrainz_client.py + UX corrente; propone miglioramenti ORDINATI con evidenza (prompt, output strutturati, streaming, caching, batching, gestione errori, arricchimento contesto MB). NIENTE codice.
+
+### T22 [Wave 1, fixer]: estrazione residua fixer_tab (<600 righe)
+- Da fixer_tab.py (802): estrae dialog fallimenti → ui/fixer_dialogs.py; metodi DB (load_from_scan, _load_saved_files, _load_file_entry, _reset_database, _update_db_after_fix) → fixer_repository.py (o scan_cache repo). Superficie pubblica invariata; test solo repath patch-target. Cancelli: fixer_tab <600, suite 933+, coverage (Miss=0 / ≥95%), ruff, launch, diff stat come evidenza.
+
+### T23 [Wave 1, fixer]: undo journal per tag write (+ CLI undo)
+- Nuovo musichouse/undo.py: journal JSONL append-only in config dir (path, artist/title PRIMA della scrittura, timestamp); tag_writer.write_tags lo alimenta prima di scrivere; nuovo sottocommando `musichouse undo [--list] [--restore PATH|latest]` in cli.py. Test con mp3 reali. File: undo.py (nuovo), tag_writer.py, cli.py, test.
+
+### T24 [Wave 2, fixer, dopo T22]: migrazione QAbstractTableModel (opzione B)
+- FixerTable passa da QTableWidget+rebuild a QAbstractTableModel+QTableView virtualizzato; comportamento invariato (checkbox, drag-fill, edit, filtro, ordinamento per cartella, NoSelection). Bench: rebuild 12k da 0,29s → target <0,05s. La più rischiosa: checkpoint dedicato prima.
+
+### T25 [Wave 3, fixer, dopo T24]: UX di flusso + dry-run
+- Filtro per cartella (dropdown o grouping) + modalità "correggi e passa" (revisione un-file-alla-volta) + anteprima dry-run prima di Auto-Fix All (dialog con modifiche pianificate, conferma). Include pulsante Undo nell'UI che usa T23.
+
+### T26 [Wave 1, fixer]: keep-best-copy nel dedupe
+- duplicates.py/duplicates_tab.py: la copia di riferimento non è "la prima" ma la migliore per bitrate (eyed3), tie-break durata/percorso. Test con bitrate differenziati.
+
+### T27 [Wave 2, fixer]: export piano organize (CSV/HTML)
+- organize_tab.py/organizer.py: esporta il piano (move/rename suggeriti) in CSV o HTML dalla tab.
+
+### T28 [Wave 4, ULTIMA]: i18n Qt-nativa
+- tr() wrapping + file .ts/.qm + switch lingua IT/EN in Settings. Solo dopo che tutte le UI sono stabilizzate.
+
+## T21 ✅ COMPLETE 2026-12-02: performance fixer a 12k righe + contatore
+
+- **Bench prima→dopo (12k, offscreen)**: `_select_and_scroll_to_file` 10,48s→0,027s (~400×); `_mark_failed_row` ~10s-class→0,023s; `apply_filter` 0,48→0,29s (rebuild bloccato con blockSignals+setUpdatesEnabled, save/restore per compat `_apply_fill`). Lookup O(righe) via UserRole data-index, match per path esatto (più stretto del vecchio match filename — documentato).
+- **UX**: contatore "X of Y" accanto al filtro (aggiornato su filtro, ricerca e add_file_entry).
+- **Extra scoperto e fissato**: `./main.py` dipendeva dal python ambientale — con un PATH che punta al venv di un altro progetto partiva con ModuleNotFoundError PyQt6. Lo shim ora ri-esegue nel `.venv` di progetto quando serve (os.execv). Verificato: 124 con PATH inquinato, `--version` funziona.
+- **Verify**: 933 passati, ruff pulito, launch 124 (via venv e via shim auto-curativo).
+- **Parked**: migrazione QAbstractTableModel (opzione B) solo se 0,29s/rebuild dovesse dare fastidio; UX di flusso C (filtro per cartella / modalità revisione) su richiesta.
+
 ## T20 ✅ COMPLETE 2026-12-02: empty-label ora visibile quando il filtro non produce righe
 
 - Fix: `_apply_filter` passa `visible > 0` a `_update_empty_state` (prima `visible == 0` — semantica invertita).

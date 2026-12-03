@@ -452,6 +452,130 @@ def test_cancel_button_calls_stop(app, mock_dependencies, qtbot):
     mock_worker.stop.assert_called_once()
 
 
+def test_export_button_disabled_when_empty(app, mock_dependencies, qtbot):
+    """Test export button is disabled when table has no suggestions."""
+    tab = OrganizeTab(
+        cache=mock_dependencies["cache"],
+        ai_client=mock_dependencies["ai_client"],
+        base_path=mock_dependencies["base_path"]
+    )
+    qtbot.addWidget(tab)
+    
+    # Initially no suggestions
+    assert not tab._export_btn.isEnabled()
+    
+    # After analysis with no moves/renames
+    tab._on_analysis_finished({"moves": [], "renames": [], "folders": []})
+    assert not tab._export_btn.isEnabled()
+
+
+def test_export_button_enabled_with_suggestions(app, mock_dependencies, qtbot):
+    """Test export button is enabled when table has suggestions."""
+    tab = OrganizeTab(
+        cache=mock_dependencies["cache"],
+        ai_client=mock_dependencies["ai_client"],
+        base_path=mock_dependencies["base_path"]
+    )
+    qtbot.addWidget(tab)
+    
+    # After analysis with suggestions
+    result = {
+        "moves": [{"from": "a", "to": "b", "reason": "r"}],
+        "renames": [],
+        "folders": []
+    }
+    tab._on_analysis_finished(result)
+    
+    assert tab._export_btn.isEnabled()
+
+
+def test_export_csv_writes_file(app, mock_dependencies, qtbot, tmp_path):
+    """Test export CSV writes file with correct header."""
+    tab = OrganizeTab(
+        cache=mock_dependencies["cache"],
+        ai_client=mock_dependencies["ai_client"],
+        base_path=mock_dependencies["base_path"]
+    )
+    qtbot.addWidget(tab)
+    
+    # Populate table
+    result = {
+        "moves": [{"from": "/src/a.mp3", "to": "/dst/a.mp3", "reason": "Genre match"}],
+        "renames": [],
+        "folders": []
+    }
+    tab._on_analysis_finished(result)
+    
+    # Mock file dialog to return a path
+    test_file = tmp_path / "export.csv"
+    
+    with patch('musichouse.ui.organize_tab.QFileDialog.getSaveFileName', return_value=(str(test_file), "CSV files (*.csv)")):
+        tab._on_export_clicked()
+    
+    # File should be written
+    assert test_file.exists()
+    content = test_file.read_text()
+    assert 'action,source,destination,reason,selected' in content
+    assert 'Move,/src/a.mp3,/dst/a.mp3,Genre match' in content
+
+
+def test_export_html_writes_file(app, mock_dependencies, qtbot, tmp_path):
+    """Test export HTML writes file with correct structure."""
+    tab = OrganizeTab(
+        cache=mock_dependencies["cache"],
+        ai_client=mock_dependencies["ai_client"],
+        base_path=mock_dependencies["base_path"]
+    )
+    qtbot.addWidget(tab)
+    
+    # Populate table
+    result = {
+        "moves": [{"from": "/src/a.mp3", "to": "/dst/a.mp3", "reason": "Genre match"}],
+        "renames": [],
+        "folders": []
+    }
+    tab._on_analysis_finished(result)
+    
+    # Mock file dialog to return a path
+    test_file = tmp_path / "export.html"
+    
+    with patch('musichouse.ui.organize_tab.QFileDialog.getSaveFileName', return_value=(str(test_file), "HTML files (*.html)")):
+        tab._on_export_clicked()
+    
+    # File should be written
+    assert test_file.exists()
+    content = test_file.read_text()
+    assert '<!DOCTYPE html>' in content
+    assert '<table>' in content
+    assert 'Genre match' in content
+
+
+def test_export_write_failure_shows_dialog(app, mock_dependencies, qtbot):
+    """Test export shows error dialog on write failure."""
+    tab = OrganizeTab(
+        cache=mock_dependencies["cache"],
+        ai_client=mock_dependencies["ai_client"],
+        base_path=mock_dependencies["base_path"]
+    )
+    qtbot.addWidget(tab)
+    
+    # Populate table
+    result = {
+        "moves": [{"from": "/src/a.mp3", "to": "/dst/a.mp3", "reason": "Genre match"}],
+        "renames": [],
+        "folders": []
+    }
+    tab._on_analysis_finished(result)
+    
+    # Mock file dialog to return an unwritable path
+    with patch('musichouse.ui.organize_tab.QFileDialog.getSaveFileName', return_value=("/unwritable/path/export.csv", "CSV files (*.csv)")), \
+         patch('musichouse.ui.organize_tab.QMessageBox.critical') as mock_dialog:
+        tab._on_export_clicked()
+    
+    # Error dialog should be shown
+    mock_dialog.assert_called_once()
+
+
 def test_set_ui_busy_updates_buttons(app, mock_dependencies, qtbot):
     """Test _set_ui_busy updates button states."""
     tab = OrganizeTab(

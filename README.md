@@ -38,7 +38,7 @@ The app automatically detects `fpcalc` on startup and uses it if available.
 ### Setup
 
 ```bash
-uv sync --extra test --extra trash
+uv sync --extra test
 ```
 
 ### Running the application
@@ -259,3 +259,14 @@ Reason: Folder name 'Beatles, The' doesn't match artist 'The Beatles'.
 pip3.12 install pytest pytest-qt
 pytest3.12 -v
 ```
+
+## Translations
+
+MusicHouse supports Italian (it) translations. To change the language:
+
+1. Open Settings (gear icon in the top-right)
+2. Go to the "General" tab
+3. Select "Italiano" from the Language dropdown
+4. Restart the application
+
+To add or update translations, see `translations/README.md`.

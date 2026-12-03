@@ -22,7 +22,7 @@ class ApplyWorker(BaseWorker):
     file_applied = pyqtSignal(str, bool, str)  # (path, success, error_message)
     apply_finished = pyqtSignal(int)  # (count of successfully applied actions)
 
-    def __init__(self, actions: list[dict], parent=None):
+    def __init__(self, actions: list[dict], base_path: Path, parent=None):
         """Initialize the worker.
 
         Args:
@@ -30,42 +30,73 @@ class ApplyWorker(BaseWorker):
                 - "type": "move" or "rename"
                 - "from": source path (str)
                 - "to": destination path (str)
+            base_path: Base path for containment validation.
             parent: Parent QObject.
         """
         super().__init__(parent)
         self._actions = actions
+        self._base_path = base_path.resolve()
         self._applied_count = 0
+
+    def _is_within_base(self, path: Path) -> bool:
+        """Check if path is within base_path."""
+        try:
+            path.resolve().relative_to(self._base_path)
+            return True
+        except ValueError:
+            return False
 
     def _apply_move(self, src: str, dst: str) -> tuple[bool, str]:
         """Apply a move action, returning (success, error_message).
 
         Creates destination directory if needed, then moves the file.
+        Validates containment and checks destination existence.
         """
+        src_path = Path(src).resolve()
+        dst_path = Path(dst).resolve()
+
+        if not self._is_within_base(src_path):
+            return False, f"Source path outside base: {src}"
+        if not self._is_within_base(dst_path):
+            return False, f"Destination path outside base: {dst}"
+        if dst_path.exists():
+            return False, f"Destination already exists: {dst}"
+
         try:
-            # Create destination directory if it doesn't exist
             dst_dir = os.path.dirname(dst)
             if dst_dir and not os.path.exists(dst_dir):
                 os.makedirs(dst_dir, exist_ok=True)
                 logger.info(f"Created destination directory: {dst_dir}")
 
-            shutil.move(src, dst)
-            logger.info(f"Moved: {Path(src).name} -> {Path(dst).name}")
+            shutil.move(str(src_path), str(dst_path))
+            logger.info(f"Moved: {src_path.name} -> {dst_path.name}")
             return True, ""
         except Exception as e:  # noqa: BLE001
-            logger.error(f"Failed to move {Path(src).name}: {e}")
+            logger.error(f"Failed to move {src_path.name}: {e}")
             return False, str(e)
 
     def _apply_rename(self, src: str, dst: str) -> tuple[bool, str]:
         """Apply a rename action, returning (success, error_message).
 
         Renames a file or directory. Parent directory of dst must exist.
+        Validates containment and checks destination existence.
         """
+        src_path = Path(src).resolve()
+        dst_path = Path(dst).resolve()
+
+        if not self._is_within_base(src_path):
+            return False, f"Source path outside base: {src}"
+        if not self._is_within_base(dst_path):
+            return False, f"Destination path outside base: {dst}"
+        if dst_path.exists():
+            return False, f"Destination already exists: {dst}"
+
         try:
-            Path(src).rename(dst)
-            logger.info(f"Renamed: {Path(src).name} -> {Path(dst).name}")
+            src_path.rename(dst_path)
+            logger.info(f"Renamed: {src_path.name} -> {dst_path.name}")
             return True, ""
         except Exception as e:  # noqa: BLE001
-            logger.error(f"Failed to rename {Path(src).name}: {e}")
+            logger.error(f"Failed to rename {src_path.name}: {e}")
             return False, str(e)
 
     def run_impl(self):

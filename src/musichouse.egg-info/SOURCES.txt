@@ -2,12 +2,15 @@ LICENSE
 README.md
 pyproject.toml
 src/musichouse/__init__.py
+src/musichouse/__main__.py
 src/musichouse/ai_client.py
 src/musichouse/cache.py
+src/musichouse/cli.py
 src/musichouse/config.py
 src/musichouse/duplicates.py
 src/musichouse/error_handling.py
 src/musichouse/fingerprint.py
+src/musichouse/fixer_repository.py
 src/musichouse/leaderboard.py
 src/musichouse/leaderboard_cache.py
 src/musichouse/log_setup.py
@@ -17,6 +20,7 @@ src/musichouse/organizer.py
 src/musichouse/parser.py
 src/musichouse/scanner.py
 src/musichouse/tag_writer.py
+src/musichouse/undo.py
 src/musichouse.egg-info/PKG-INFO
 src/musichouse.egg-info/SOURCES.txt
 src/musichouse.egg-info/dependency_links.txt
@@ -26,11 +30,13 @@ src/musichouse.egg-info/top_level.txt
 tests/test_ai_client.py
 tests/test_ai_client_similar_json.py
 tests/test_apply_worker.py
+tests/test_cli.py
 tests/test_config.py
 tests/test_delete_worker.py
 tests/test_duplicates.py
 tests/test_fingerprint.py
 tests/test_fingerprint_worker.py
+tests/test_fixer_repository.py
 tests/test_leaderboard.py
 tests/test_leaderboard_cache.py
 tests/test_leaderboard_cache_similar.py
@@ -42,4 +48,5 @@ tests/test_scanner.py
 tests/test_suggest_worker.py
 tests/test_tag_fix_worker.py
 tests/test_tag_writer.py
+tests/test_undo.py
 tests/test_utils.py

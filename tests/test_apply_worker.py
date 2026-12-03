@@ -35,7 +35,7 @@ class TestApplyWorker:
         def on_finished(count):
             apply_finished_args.append(count)
 
-        worker = ApplyWorker(actions)
+        worker = ApplyWorker(actions, temp_dir)
         worker.file_applied.connect(on_file_applied)
         worker.apply_finished.connect(on_finished)
 
@@ -75,7 +75,7 @@ class TestApplyWorker:
         def on_finished(count):
             apply_finished_args.append(count)
 
-        worker = ApplyWorker(actions)
+        worker = ApplyWorker(actions, temp_dir)
         worker.file_applied.connect(on_file_applied)
         worker.apply_finished.connect(on_finished)
 
@@ -116,7 +116,7 @@ class TestApplyWorker:
         def on_finished(count):
             apply_finished_args.append(count)
 
-        worker = ApplyWorker(actions)
+        worker = ApplyWorker(actions, temp_dir)
         worker.file_applied.connect(on_file_applied)
         worker.apply_finished.connect(on_finished)
 
@@ -148,7 +148,7 @@ class TestApplyWorker:
         def on_finished(count):
             apply_finished_args.append(count)
 
-        worker = ApplyWorker(actions)
+        worker = ApplyWorker(actions, temp_dir)
         worker.file_applied.connect(on_file_applied)
         worker.apply_finished.connect(on_finished)
 
@@ -188,7 +188,7 @@ class TestApplyWorker:
         def on_finished(count):
             apply_finished_args.append(count)
 
-        worker = ApplyWorker(actions)
+        worker = ApplyWorker(actions, temp_dir)
         worker.file_applied.connect(on_file_applied)
         worker.apply_finished.connect(on_finished)
 
@@ -220,7 +220,7 @@ class TestApplyWorker:
         def on_finished(count):
             apply_finished_args.append(count)
 
-        worker = ApplyWorker(actions)
+        worker = ApplyWorker(actions, temp_dir)
         worker.file_applied.connect(on_file_applied)
         worker.apply_finished.connect(on_finished)
 
@@ -250,7 +250,7 @@ class TestApplyWorker:
         def on_finished(count):
             apply_finished_args.append(count)
 
-        worker = ApplyWorker(actions)
+        worker = ApplyWorker(actions, temp_dir)
         worker.file_applied.connect(on_file_applied)
         worker.apply_finished.connect(on_finished)
 
@@ -282,7 +282,7 @@ class TestApplyWorker:
 
         # Mock _apply_move to simulate error
         with patch.object(ApplyWorker, '_apply_move', return_value=(False, "permission denied")):
-            worker = ApplyWorker(actions)
+            worker = ApplyWorker(actions, temp_dir)
             worker.file_applied.connect(on_file_applied)
             worker.apply_finished.connect(on_finished)
             worker.run()
@@ -313,7 +313,7 @@ class TestApplyWorker:
 
         # Mock _apply_rename to simulate error
         with patch.object(ApplyWorker, '_apply_rename', return_value=(False, "permission denied")):
-            worker = ApplyWorker(actions)
+            worker = ApplyWorker(actions, temp_dir)
             worker.file_applied.connect(on_file_applied)
             worker.apply_finished.connect(on_finished)
             worker.run()
@@ -340,7 +340,7 @@ class TestApplyWorker:
         def on_finished(count):
             apply_finished_args.append(count)
 
-        worker = ApplyWorker(actions)
+        worker = ApplyWorker(actions, temp_dir)
         worker.file_applied.connect(on_file_applied)
         worker.apply_finished.connect(on_finished)
 
@@ -370,7 +370,7 @@ class TestApplyWorker:
         def on_finished(count):
             apply_finished_args.append(count)
 
-        worker = ApplyWorker(actions)
+        worker = ApplyWorker(actions, temp_dir)
         worker.file_applied.connect(on_file_applied)
         worker.apply_finished.connect(on_finished)
 
@@ -407,7 +407,7 @@ class TestApplyWorker:
 
         # Mock shutil.move to simulate error (e.g., permission denied)
         with patch("musichouse.ui.apply_worker.shutil.move", side_effect=Exception("move failed")):
-            worker = ApplyWorker(actions)
+            worker = ApplyWorker(actions, temp_dir)
             worker.file_applied.connect(on_file_applied)
             worker.apply_finished.connect(on_finished)
             worker.run()
@@ -439,7 +439,7 @@ class TestApplyWorker:
 
         # Mock Path.rename to simulate error
         with patch("pathlib.Path.rename", side_effect=Exception("rename failed")):
-            worker = ApplyWorker(actions)
+            worker = ApplyWorker(actions, temp_dir)
             worker.file_applied.connect(on_file_applied)
             worker.apply_finished.connect(on_finished)
             worker.run()
@@ -448,3 +448,119 @@ class TestApplyWorker:
             assert len(file_applied_args) == 1
             assert file_applied_args[0][1] is False
             assert "rename failed" in file_applied_args[0][2]
+
+    def test_run_rejects_source_outside_base(self, temp_dir, qapp, tmp_path):
+        """Test that ApplyWorker rejects source paths outside base_path."""
+        # Create source file outside temp_dir
+        outside_file = tmp_path / "outside.mp3"
+        outside_file.write_bytes(b"fake data")
+
+        dst_file = temp_dir / "dest.mp3"
+
+        actions = [
+            {"type": "move", "from": str(outside_file), "to": str(dst_file)},
+        ]
+
+        file_applied_args = []
+
+        def on_file_applied(path, success, error):
+            file_applied_args.append((path, success, error))
+
+        def on_finished(count):
+            pass
+
+        worker = ApplyWorker(actions, temp_dir)
+        worker.file_applied.connect(on_file_applied)
+        worker.apply_finished.connect(on_finished)
+        worker.run()
+
+        assert len(file_applied_args) == 1
+        assert file_applied_args[0][1] is False
+        assert "outside base" in file_applied_args[0][2]
+
+    def test_run_rejects_destination_outside_base(self, temp_dir, qapp, tmp_path):
+        """Test that ApplyWorker rejects destination paths outside base_path."""
+        src_file = temp_dir / "track.mp3"
+        src_file.write_bytes(b"fake data")
+
+        # Destination outside temp_dir
+        outside_dst = tmp_path / "outside.mp3"
+
+        actions = [
+            {"type": "move", "from": str(src_file), "to": str(outside_dst)},
+        ]
+
+        file_applied_args = []
+
+        def on_file_applied(path, success, error):
+            file_applied_args.append((path, success, error))
+
+        def on_finished(count):
+            pass
+
+        worker = ApplyWorker(actions, temp_dir)
+        worker.file_applied.connect(on_file_applied)
+        worker.apply_finished.connect(on_finished)
+        worker.run()
+
+        assert len(file_applied_args) == 1
+        assert file_applied_args[0][1] is False
+        assert "outside base" in file_applied_args[0][2]
+
+    def test_run_rejects_existing_destination(self, temp_dir, qapp):
+        """Test that ApplyWorker rejects existing destination paths."""
+        src_file = temp_dir / "track.mp3"
+        src_file.write_bytes(b"fake data")
+
+        dst_file = temp_dir / "dest.mp3"
+        dst_file.write_bytes(b"existing data")  # Create existing file
+
+        actions = [
+            {"type": "move", "from": str(src_file), "to": str(dst_file)},
+        ]
+
+        file_applied_args = []
+
+        def on_file_applied(path, success, error):
+            file_applied_args.append((path, success, error))
+
+        def on_finished(count):
+            pass
+
+        worker = ApplyWorker(actions, temp_dir)
+        worker.file_applied.connect(on_file_applied)
+        worker.apply_finished.connect(on_finished)
+        worker.run()
+
+        assert len(file_applied_args) == 1
+        assert file_applied_args[0][1] is False
+        assert "already exists" in file_applied_args[0][2]
+
+    def test_run_allows_valid_in_base_move(self, temp_dir, qapp):
+        """Test that ApplyWorker allows valid in-base moves."""
+        src_file = temp_dir / "track.mp3"
+        src_file.write_bytes(b"fake data")
+
+        dst_file = temp_dir / "new_track.mp3"
+
+        actions = [
+            {"type": "move", "from": str(src_file), "to": str(dst_file)},
+        ]
+
+        file_applied_args = []
+
+        def on_file_applied(path, success, error):
+            file_applied_args.append((path, success, error))
+
+        def on_finished(count):
+            pass
+
+        worker = ApplyWorker(actions, temp_dir)
+        worker.file_applied.connect(on_file_applied)
+        worker.apply_finished.connect(on_finished)
+        worker.run()
+
+        assert len(file_applied_args) == 1
+        assert file_applied_args[0][1] is True
+        assert dst_file.exists()
+        assert not src_file.exists()

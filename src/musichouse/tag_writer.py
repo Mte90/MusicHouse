@@ -160,7 +160,8 @@ def write_tags(
     """Write ID3 tags to an MP3 file with crash recovery support.
 
     Before saving, creates a backup (.bak). If save fails, restores from backup.
-    Deletes backup on success.
+    Deletes backup on success. Records undo journal entry BEFORE writing tags
+    so a crash leaves a recoverable record.
 
     Args:
         file_path: Path to the MP3 file.
@@ -179,6 +180,9 @@ def write_tags(
         ReadOnlyFileError: If file is read-only.
         TagWriteError: If tag writing fails for other reasons.
     """
+    # T23: Import here to avoid PyQt6 on CLI path
+    from musichouse.undo import record_undo
+
     # T41: Check file exists before loading
     if not file_path.exists():
         logger.error(f"File no longer exists: {file_path}")
@@ -199,8 +203,12 @@ def write_tags(
         if audiofile.tag is None:
             audiofile.initTag()
 
+        # T23: Capture old values BEFORE writing (for undo journal)
+        old_artist = audiofile.tag.artist or ""
+        old_title = audiofile.tag.title or ""
+
         # Check if tags already exist
-        if not force and audiofile.tag.artist and audiofile.tag.title:
+        if not force and old_artist and old_title:
             logger.warning(f"Tags already exist for {file_path.name} (skipping)")
             return True  # Backup will be cleaned up on success
 
@@ -212,6 +220,11 @@ def write_tags(
 
         # T2: Clean invalid date frames (e.g., "0" that causes "Invalid date: 0" spam)
         _clean_invalid_date_frames(audiofile.tag)
+
+        # T23: Journal BEFORE write — crash between journal and write leaves recoverable record
+        # On journal failure: log warning and proceed (tag write must not fail because undo failed)
+        if old_artist != artist or old_title != title:
+            record_undo(str(file_path), old_artist, old_title, artist, title)
 
         # T42/T43: Save with specific error handling
         try:

@@ -3,7 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QPushButton
 
 from musichouse.ui.ai_tab import AITab
 from musichouse.ui.ai_worker import AIWorker
@@ -37,6 +37,10 @@ def test_ai_tab_construction(app, qtbot):
     assert tab._genre_label.text() == "Genres: None"
     # Empty label stays hidden until a load reports no data
     assert not tab._empty_label.isVisible()
+    # Verify only ONE 'Get Similar Artists' button exists (no duplicate)
+    layout_buttons = [tab._layout.itemAt(i).widget() for i in range(tab._layout.count())]
+    similar_artist_buttons = [b for b in layout_buttons if isinstance(b, QPushButton) and b.text() == "Get Similar Artists"]
+    assert len(similar_artist_buttons) == 1, "Expected exactly one 'Get Similar Artists' button"
 
 
 def test_load_artists_populates_combo(ai_tab, qtbot):
@@ -533,7 +537,7 @@ def test_suggest_error_handler_with_cache(mocker, ai_tab_with_artists, qtbot):
     mock_cache.return_value = mock_cache_instance
     ai_tab_with_artists._suggestion_cache = mock_cache_instance
 
-    ai_tab_with_artists._on_suggest_error("Test error")
+    ai_tab_with_artists._on_suggest_error("Test seed", "Test error")
 
     mock_cache_instance.close.assert_called_once()
     assert "Error" in ai_tab_with_artists._genre_label.text()
@@ -565,7 +569,7 @@ def test_on_suggest_error_without_cache(ai_tab_with_artists, qtbot):
     if hasattr(ai_tab_with_artists, '_suggestion_cache'):
         delattr(ai_tab_with_artists, '_suggestion_cache')
     
-    ai_tab_with_artists._on_suggest_error("Test error")
+    ai_tab_with_artists._on_suggest_error("Test seed", "Test error")
     
     # Should still set error state without crashing
     assert "Error" in ai_tab_with_artists._genre_label.text()

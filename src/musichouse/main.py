@@ -24,6 +24,7 @@ def main() -> int:
     # GUI path: no arguments → launch Qt app
     from PyQt6.QtWidgets import QApplication
 
+    from musichouse.translator import get_translator
     from musichouse.ui.main_window import MainWindow
     from musichouse.utils.lock import SingleInstanceLock
     
@@ -35,6 +36,12 @@ def main() -> int:
         return 1
     
     app = QApplication(sys.argv)
+    
+    # Install translator based on language config
+    translator = get_translator()
+    if translator:
+        app.installTranslator(translator)
+    
     window = MainWindow()
     window.show()
     return app.exec()

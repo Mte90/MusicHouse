@@ -19,6 +19,7 @@ from musichouse.duplicates import (
 from musichouse.leaderboard_cache import LeaderboardCache
 from musichouse.organizer import analyze_folder_structure
 from musichouse.scanner import MP3Scanner
+from musichouse.undo import restore_entry
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
@@ -238,6 +239,91 @@ def cmd_organize(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_undo(args: argparse.Namespace) -> int:
+    """Execute the undo command.
+    
+    List or restore undo journal entries.
+    
+    Returns:
+        Exit code (0 for success, 1 for error)
+    """
+    # T23: Import here to avoid PyQt6 on CLI path
+    from musichouse.undo import list_entries as get_entries
+    
+    if args.list_paths:
+        # List all paths that have entries
+        entries = get_entries()
+        paths = sorted({e["path"] for e in entries})
+        if not paths:
+            print("No undo entries found.")
+            return 0
+        for path in paths:
+            print(path)
+        return 0
+    
+    if args.restore:
+        # Restore mode
+        target = args.restore
+        
+        if target == "latest":
+            # Restore newest entry across all paths
+            entries = get_entries(limit=1)
+            if not entries:
+                print("No undo entries found.", file=sys.stderr)
+                return 1
+            entry = entries[-1]  # Newest is last
+            print(f"Restoring latest entry: {entry['path']}")
+            print(f"  {entry['old_artist']} → {entry['new_artist']}")
+            print(f"  {entry['old_title']} → {entry['new_title']}")
+            if restore_entry(entry):
+                print("Restored successfully.")
+                return 0
+            else:
+                print("Restore failed.", file=sys.stderr)
+                return 1
+        else:
+            # Restore latest entry for specific path
+            entries = get_entries(path=target, limit=1)
+            if not entries:
+                print(f"No undo entries found for: {target}", file=sys.stderr)
+                return 1
+            entry = entries[-1]  # Newest is last
+            print(f"Restoring latest entry for {target}")
+            print(f"  {entry['old_artist']} → {entry['new_artist']}")
+            print(f"  {entry['old_title']} → {entry['new_title']}")
+            if restore_entry(entry):
+                print("Restored successfully.")
+                return 0
+            else:
+                print("Restore failed.", file=sys.stderr)
+                return 1
+    else:
+        # Default: list last 20 entries
+        entries = get_entries(limit=20)
+        if not entries:
+            print("No undo entries found.")
+            return 0
+        
+        print(f"Last {len(entries)} undo entries (newest last):")
+        print()
+        for entry in entries:
+            # Format timestamp
+            ts = entry.get("ts", "?")
+            path = entry.get("path", "?")
+            old_artist = entry.get("old_artist", "?")
+            old_title = entry.get("old_title", "?")
+            new_artist = entry.get("new_artist", "?")
+            new_title = entry.get("new_title", "?")
+            
+            print(f"  {ts}")
+            print(f"    Path: {path}")
+            print(f"    Artist: {old_artist} → {new_artist}")
+            print(f"    Title:  {old_title} → {new_title}")
+            print()
+        
+        return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Main entry point for the CLI.
     
@@ -302,6 +388,24 @@ def main(argv: list[str] | None = None) -> int:
         help='Plan-only mode (default, no file operations)',
     )
     organize_parser.set_defaults(func=cmd_organize)
+    
+    # undo command
+    undo_parser = subparsers.add_parser(
+        'undo',
+        help='List or restore undo journal entries',
+    )
+    undo_parser.add_argument(
+        '--restore',
+        metavar='PATH|latest',
+        help='Restore latest entry for PATH or "latest" for newest across all paths',
+    )
+    undo_parser.add_argument(
+        '--all-paths',
+        action='store_true',
+        dest='list_paths',
+        help='List all paths that have undo entries',
+    )
+    undo_parser.set_defaults(func=cmd_undo)
     
     args = parser.parse_args(argv)
     

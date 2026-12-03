@@ -10,6 +10,7 @@ from musichouse.duplicates import (
     find_duplicates,
     find_duplicates_fingerprint,
     find_duplicates_metadata,
+    pick_reference,
 )
 
 # Ensure logging is configured for tests
@@ -254,9 +255,9 @@ def test_fingerprint_duplicates_malformed_blob_skipped(caplog, cache):
     """Test that pairs with malformed fingerprints are skipped, no crash."""
     conn = cache._get_connection()
     
-    # Insert files: one with valid fp, one with malformed (5 bytes)
+    # Insert files: one with valid fp, one with malformed (5 bytes - NOT multiple of 4)
     valid_fp = b"valid_fingerprint_" + b"\x00" * 2  # 20 bytes = multiple of 4
-    malformed_fp = b"bad" * 1 + b"\x00"  # 5 bytes - NOT multiple of 4
+    malformed_fp = b"bad" * 1 + b"\x00\x00"  # 5 bytes - NOT multiple of 4
     
     conn.execute(
         "INSERT INTO scan_cache (path, size, mtime, artist, title, scan_time, fingerprint, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -273,6 +274,9 @@ def test_fingerprint_duplicates_malformed_blob_skipped(caplog, cache):
     
     # Should not crash; malformed file should be skipped
     assert result == []  # No duplicates found (only 1 valid file)
+    
+    # Check that warning was logged (lines 177-178, 193)
+    assert any("corrupt fingerprint" in record.message for record in caplog.records)
 
 
 # ============================================================================
@@ -444,3 +448,74 @@ def test_find_duplicates_auto_select_metadata(monkeypatch, cache):
     # Metadata mode has None for duration and similarity
     assert result[0][0]['duration'] is None
     assert result[0][0]['similarity'] is None
+
+
+# ============================================================================
+# Test: pick_reference - quality ranking
+# ============================================================================
+def test_pick_reference_higher_bitrate_wins():
+    """Test that higher bitrate file is selected as reference."""
+    # Mock bitrate reader: A=128, B=320
+    def mock_reader(path: str) -> tuple[int, int]:
+        if path == "/music/a.mp3":
+            return (128, 44)
+        if path == "/music/b.mp3":
+            return (320, 44)
+        return (0, 0)
+    
+    result = pick_reference(["/music/a.mp3", "/music/b.mp3"], mock_reader)
+    assert result == "/music/b.mp3"
+
+
+def test_pick_reference_tiebreak_sample_rate():
+    """Test that sample rate breaks bitrate ties."""
+    def mock_reader(path: str) -> tuple[int, int]:
+        if path == "/music/a.mp3":
+            return (320, 44)
+        if path == "/music/b.mp3":
+            return (320, 48)  # Higher sample rate
+        return (0, 0)
+    
+    result = pick_reference(["/music/a.mp3", "/music/b.mp3"], mock_reader)
+    assert result == "/music/b.mp3"
+
+
+def test_pick_reference_tiebreak_path_depth():
+    """Test that shallower path breaks sample rate ties."""
+    def mock_reader(path: str) -> tuple[int, int]:
+        return (320, 44)  # Same for both
+    
+    # /music/b.mp3 is shallower (2 slashes) vs /backup/old/a.mp3 (3 slashes)
+    result = pick_reference(["/music/b.mp3", "/backup/old/a.mp3"], mock_reader)
+    assert result == "/music/b.mp3"
+
+
+def test_pick_reference_tiebreak_path_string():
+    """Test that path string breaks depth ties (deterministic)."""
+    def mock_reader(path: str) -> tuple[int, int]:
+        return (320, 44)  # Same for both
+    
+    # Same depth, so alphabetically /music/a.mp3 < /music/b.mp3
+    result = pick_reference(["/music/b.mp3", "/music/a.mp3"], mock_reader)
+    assert result == "/music/a.mp3"
+
+
+def test_pick_reference_unreadable_bitrate_ranked_last():
+    """Test that unreadable bitrate is treated as lowest quality."""
+    def mock_reader(path: str) -> tuple[int, int]:
+        if path == "/music/good.mp3":
+            return (128, 44)
+        if path == "/music/bad.mp3":
+            return (0, 0)  # Unreadable
+        return (0, 0)
+    
+    result = pick_reference(["/music/good.mp3", "/music/bad.mp3"], mock_reader)
+    assert result == "/music/good.mp3"
+
+
+def test_pick_reference_empty_list_raises():
+    """Test that empty paths list raises ValueError."""
+    with pytest.raises(ValueError, match="paths list cannot be empty"):
+        pick_reference([])
+
+

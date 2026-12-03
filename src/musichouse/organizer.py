@@ -1,6 +1,10 @@
 """Folder organization analyzer for MusicHouse."""
 
+import csv
+import html
+import io
 import os
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -213,3 +217,107 @@ def analyze_folder_structure(base_path: Path, cache: "LeaderboardCache") -> list
         logger.warning(f"Skipped {len(unique_skipped)} unreadable directories: {warning_msg}")
 
     return results
+
+
+def plan_to_csv(suggestions: list[dict[str, str]], selected: list[bool]) -> str:
+    """Convert organization plan to CSV format.
+    
+    Args:
+        suggestions: List of action dicts with keys: type, from, to, reason
+        selected: List of booleans indicating which rows are checked
+        
+    Returns:
+        CSV string with header row and \n line endings
+    """
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator='\n')
+    
+    # Header row
+    writer.writerow(['action', 'source', 'destination', 'reason', 'selected'])
+    
+    # Data rows
+    for suggestion, is_selected in zip(suggestions, selected):
+        writer.writerow([
+            suggestion.get('type', ''),
+            suggestion.get('from', ''),
+            suggestion.get('to', ''),
+            suggestion.get('reason', ''),
+            'yes' if is_selected else 'no'
+        ])
+    
+    return output.getvalue()
+
+
+def plan_to_html(
+    suggestions: list[dict[str, str]],
+    selected: list[bool],
+    generated_at: str | None = None
+) -> str:
+    """Convert organization plan to HTML document.
+    
+    Args:
+        suggestions: List of action dicts with keys: type, from, to, reason
+        selected: List of booleans indicating which rows are checked
+        generated_at: Optional timestamp string; defaults to current time
+        
+    Returns:
+        Standalone HTML document string with inline CSS
+    """
+    if generated_at is None:
+        generated_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    
+    # Escape helper
+    def esc(val: str) -> str:
+        return html.escape(str(val), quote=True)
+    
+    rows = []
+    for suggestion, is_selected in zip(suggestions, selected):
+        selected_str = 'Yes' if is_selected else 'No'
+        rows.append(
+            f'        <tr>\n'
+            f'          <td>{esc(suggestion.get("type", ""))}</td>\n'
+            f'          <td>{esc(suggestion.get("from", ""))}</td>\n'
+            f'          <td>{esc(suggestion.get("to", ""))}</td>\n'
+            f'          <td>{esc(suggestion.get("reason", ""))}</td>\n'
+            f'          <td>{selected_str}</td>\n'
+            f'        </tr>'
+        )
+    
+    rows_html = '\n'.join(rows)
+    
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Organization Plan</title>
+  <style>
+    body {{ font-family: system-ui, sans-serif; margin: 2rem; background: #fafafa; }}
+    h1 {{ font-size: 1.25rem; margin-bottom: 0.5rem; }}
+    .meta {{ color: #666; font-size: 0.875rem; margin-bottom: 1rem; }}
+    table {{ border-collapse: collapse; width: 100%; background: white; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }}
+    th, td {{ border: 1px solid #ddd; padding: 0.5rem 0.75rem; text-align: left; }}
+    th {{ background: #f5f5f5; font-weight: 600; }}
+    tr:nth-child(even) {{ background: #fafafa; }}
+    tr:hover {{ background: #f0f0f0; }}
+  </style>
+</head>
+<body>
+  <h1>Organization Plan</h1>
+  <p class="meta">Generated: {esc(generated_at)}</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Action</th>
+        <th>Source</th>
+        <th>Destination</th>
+        <th>Reason</th>
+        <th>Selected</th>
+      </tr>
+    </thead>
+    <tbody>
+{rows_html}
+    </tbody>
+  </table>
+</body>
+</html>
+"""

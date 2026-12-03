@@ -33,7 +33,7 @@ class AITab(QWidget):
         self._ai_client: AIClient | None = None
         self._artists_loaded = False
         self._all_artists = []  # Store all artists for filtering
-        self._worker: AIWorker | None = None
+        self._worker: AIWorker | SuggestWorker | None = None
         self._search_timer = QTimer()
         self._search_timer.setSingleShot(True)
         self._search_timer.timeout.connect(self._refresh_artist_combo)
@@ -69,11 +69,6 @@ class AITab(QWidget):
         self._suggest_artists_button = QPushButton("Suggest artists for me")
         self._suggest_artists_button.clicked.connect(self._suggest_artists_flow)
         self._layout.addWidget(self._suggest_artists_button)
-
-        # Cancel button
-        self._get_suggestions_button = QPushButton("Get Similar Artists")
-        self._get_suggestions_button.clicked.connect(self._get_similar_artists)
-        self._layout.addWidget(self._get_suggestions_button)
 
         # Cancel button
         self._cancel_button = QPushButton("Cancel")
@@ -342,19 +337,19 @@ class AITab(QWidget):
             self._process_next_seed()
         else:
             logger.info(f"Cache miss for seed: {seed}. Starting worker...")
-            # Use SuggestWorker for a single seed (or we could use SuggestWorker for all, 
-            # but the contract says SuggestWorker takes seeds: list[str]. 
-            # Let's use it for all remaining seeds + the current one to be efficient, 
-            # but we must manage the state).
-            
-            # Actually, the contract says SuggestWorker(seeds: list[str], ai_client) 
-            # and emits seed_result(str, list). Let's just start it once for all seeds.
-            
-            # Re-evaluating: If some are cached, we only need the worker for the non-cached ones.
+            # Use SuggestWorker for all remaining non-cached seeds
             non_cached_seeds = [seed] + self._remaining_seeds
-            self._remaining_seeds = [] # Worker will handle the rest
+            self._remaining_seeds = []  # Worker will handle the rest
             
-            self._worker = SuggestWorker(non_cached_seeds, self._get_ai_client())
+            # Build genres_map for these seeds from the cache
+            genres_map = {
+                s: genres for s, genres in (
+                    (s, self._suggestion_cache.get_artist_genres(s)) 
+                    for s in non_cached_seeds
+                ) if genres is not None
+            }
+            
+            self._worker = SuggestWorker(non_cached_seeds, self._get_ai_client(), genres_map=genres_map)
             self._worker.progress.connect(self._on_suggest_progress)
             self._worker.seed_result.connect(self._on_suggest_seed_result)
             self._worker.error.connect(self._on_suggest_error)
@@ -370,13 +365,9 @@ class AITab(QWidget):
 
     def _handle_seed_result(self, seed: str, results: list[dict]):
         # Filter out artists already in library and the seeds themselves
-        from musichouse import config
-        from musichouse.leaderboard_cache import LeaderboardCache
         
-        # Get current indexed artists to filter
-        temp_cache = LeaderboardCache(config.get_config_dir())
-        indexed_artists = temp_cache.get_all_indexed_artists()
-        temp_cache.close()
+        # Get current indexed artists to filter - reuse self._suggestion_cache
+        indexed_artists = self._suggestion_cache.get_all_indexed_artists()
         
         filtered = [
             r for r in results 
@@ -412,10 +403,11 @@ class AITab(QWidget):
         if hasattr(self, '_suggestion_cache'):
             self._suggestion_cache.close()
 
-    def _on_suggest_error(self, error_msg: str):
+    def _on_suggest_error(self, seed: str, error_msg: str):
         """Handle error for suggest artists flow."""
         # Reuse existing _on_worker_error logic
-        self._on_worker_error(error_msg)
+        full_error = f"{seed}: {error_msg}"
+        self._on_worker_error(full_error)
         if hasattr(self, '_suggestion_cache'):
             self._suggestion_cache.close()
         self._genre_label.setText("Genres: Error")

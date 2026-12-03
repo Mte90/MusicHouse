@@ -411,3 +411,138 @@ sys.exit(result)
     # Check that PyQt6 was NOT loaded (the script should print the version without loading Qt)
     # The --version command exits early without importing Qt
     assert proc.returncode == 0, f"Command failed: {proc.stderr}"
+
+
+# ============================================================================
+# Test: undo command
+# ============================================================================
+
+def test_undo_command_list_empty(capsys, temp_db_file, monkeypatch, tmp_path):
+    """Test that undo command lists nothing when journal is empty."""
+    # Monkeypatch list_entries to return empty
+    monkeypatch.setattr('musichouse.undo.list_entries', lambda journal_path=None, path=None, limit=None: [])
+    
+    args = type('Args', (), {'restore': None, 'list_paths': False})()
+    result = cli.cmd_undo(args)
+    
+    assert result == 0
+    captured = capsys.readouterr()
+    assert "No undo entries found" in captured.out
+
+
+def test_undo_command_list_entries(capsys, temp_db_file, monkeypatch, tmp_path):
+    """Test that undo command lists entries."""
+    mock_entries = [
+        {
+            "ts": "2024-01-01T12:00:00+00:00",
+            "path": "/music/song1.mp3",
+            "old_artist": "Old Artist",
+            "old_title": "Old Title",
+            "new_artist": "New Artist",
+            "new_title": "New Title",
+        }
+    ]
+    
+    monkeypatch.setattr('musichouse.undo.list_entries', lambda journal_path=None, path=None, limit=None: mock_entries)
+    
+    args = type('Args', (), {'restore': None, 'list_paths': False})()
+    result = cli.cmd_undo(args)
+    
+    assert result == 0
+    captured = capsys.readouterr()
+    assert "Last 1 undo entries" in captured.out
+    assert "Old Artist" in captured.out
+    assert "New Artist" in captured.out
+
+
+def test_undo_command_restore_latest(capsys, temp_db_file, monkeypatch, tmp_path):
+    """Test that undo --restore latest works."""
+    mock_entry = {
+        "ts": "2024-01-01T12:00:00+00:00",
+        "path": "/music/song1.mp3",
+        "old_artist": "Old Artist",
+        "old_title": "Old Title",
+        "new_artist": "New Artist",
+        "new_title": "New Title",
+    }
+    
+    def mock_list_entries(journal_path=None, path=None, limit=None):
+        if limit == 1:
+            return [mock_entry]
+        return [mock_entry]
+    
+    def mock_restore_entry(entry):
+        # In test, always succeed
+        return True
+    
+    monkeypatch.setattr('musichouse.undo.list_entries', mock_list_entries)
+    monkeypatch.setattr('musichouse.cli.restore_entry', mock_restore_entry)
+    
+    args = type('Args', (), {'restore': 'latest', 'list_paths': False})()
+    result = cli.cmd_undo(args)
+    
+    assert result == 0
+    captured = capsys.readouterr()
+    assert "Restoring latest entry" in captured.out
+    assert "Restored successfully" in captured.out
+
+
+def test_undo_command_restore_path(capsys, temp_db_file, monkeypatch, tmp_path):
+    """Test that undo --restore <path> works."""
+    mock_entry = {
+        "ts": "2024-01-01T12:00:00+00:00",
+        "path": "/music/song1.mp3",
+        "old_artist": "Old Artist",
+        "old_title": "Old Title",
+        "new_artist": "New Artist",
+        "new_title": "New Title",
+    }
+    
+    def mock_list_entries(journal_path=None, path=None, limit=None):
+        if path == "/music/song1.mp3":
+            return [mock_entry]
+        return []
+    
+    def mock_restore_entry(entry):
+        # In test, always succeed
+        return True
+    
+    monkeypatch.setattr('musichouse.undo.list_entries', mock_list_entries)
+    monkeypatch.setattr('musichouse.cli.restore_entry', mock_restore_entry)
+    
+    args = type('Args', (), {'restore': '/music/song1.mp3', 'list_paths': False})()
+    result = cli.cmd_undo(args)
+    
+    assert result == 0
+    captured = capsys.readouterr()
+    assert "Restoring latest entry for /music/song1.mp3" in captured.out
+
+
+def test_undo_command_restore_not_found(capsys, temp_db_file, monkeypatch, tmp_path):
+    """Test that undo --restore fails when no entry found."""
+    monkeypatch.setattr('musichouse.undo.list_entries', lambda journal_path=None, path=None, limit=None: [])
+    
+    args = type('Args', (), {'restore': '/nonexistent.mp3', 'list_paths': False})()
+    result = cli.cmd_undo(args)
+    
+    assert result == 1
+    captured = capsys.readouterr()
+    assert "No undo entries found" in captured.err
+
+
+def test_undo_command_all_paths(capsys, temp_db_file, monkeypatch, tmp_path):
+    """Test that undo --all-paths lists paths."""
+    mock_entries = [
+        {"path": "/music/song1.mp3", "ts": "2024-01-01T12:00:00+00:00"},
+        {"path": "/music/song2.mp3", "ts": "2024-01-01T12:00:00+00:00"},
+    ]
+    
+    monkeypatch.setattr('musichouse.undo.list_entries', lambda journal_path=None, path=None, limit=None: mock_entries)
+    
+    args = type('Args', (), {'restore': None, 'list_paths': True})()
+    result = cli.cmd_undo(args)
+    
+    assert result == 0
+    captured = capsys.readouterr()
+    assert "/music/song1.mp3" in captured.out
+    assert "/music/song2.mp3" in captured.out

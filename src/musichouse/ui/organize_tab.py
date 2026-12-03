@@ -3,6 +3,7 @@ from typing import Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -120,11 +121,21 @@ class OrganizeTab(QWidget):
         progress_layout.addLayout(button_row)
         layout.addLayout(progress_layout)
 
-        # 5. Apply selected button
+        # 5. Export and Apply button row
+        button_row = QHBoxLayout()
+        button_row.addStretch()
+        
+        self._export_btn = QPushButton("Export Plan...")
+        self._export_btn.setEnabled(False)
+        self._export_btn.clicked.connect(self._on_export_clicked)
+        button_row.addWidget(self._export_btn)
+        
         self._apply_btn = QPushButton("Apply Selected")
         self._apply_btn.setEnabled(False)
         self._apply_btn.clicked.connect(self._start_apply)
-        layout.addWidget(self._apply_btn)
+        button_row.addWidget(self._apply_btn)
+        
+        layout.addLayout(button_row)
 
     def _start_analysis(self):
         self._actions_data = []
@@ -234,6 +245,7 @@ class OrganizeTab(QWidget):
     def _on_checkbox_toggled(self, item):
         if item.column() == 0:
             self._update_apply_button()
+            self._update_export_button()
 
     def _update_apply_button(self):
         has_selected = any(
@@ -241,6 +253,56 @@ class OrganizeTab(QWidget):
             for r in range(self._table.rowCount())
         )
         self._apply_btn.setEnabled(has_selected)
+
+    def _update_export_button(self):
+        """Enable export button only when table has suggestions."""
+        has_suggestions = self._table.rowCount() > 0
+        self._export_btn.setEnabled(has_suggestions)
+
+    def _on_export_clicked(self):
+        """Handle Export Plan button click."""
+        if not self._actions_data:
+            return
+        
+        # Get current selection state
+        selected = [
+            self._table.item(r, 0).checkState() == Qt.CheckState.Checked
+            for r in range(self._table.rowCount())
+        ]
+        
+        # Show save dialog
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Organization Plan",
+            "",
+            "CSV files (*.csv);;HTML files (*.html)"
+        )
+        
+        if not file_path:
+            return  # User cancelled
+        
+        try:
+            from musichouse.organizer import plan_to_csv, plan_to_html
+            
+            if file_path.lower().endswith('.csv'):
+                content = plan_to_csv(self._actions_data, selected)
+            elif file_path.lower().endswith('.html'):
+                content = plan_to_html(self._actions_data, selected)
+            else:
+                # Default to CSV if no extension or unknown
+                content = plan_to_csv(self._actions_data, selected)
+                if not file_path.lower().endswith('.csv'):
+                    file_path += '.csv'
+            
+            with open(file_path, 'w', encoding='utf-8') as f:
+                f.write(content)
+                
+        except OSError as e:
+            QMessageBox.critical(
+                self,
+                "Export Failed",
+                f"Could not write to {file_path}: {e}"
+            )
 
     def _start_apply(self):
         selected_actions = []
@@ -263,7 +325,7 @@ class OrganizeTab(QWidget):
         )
         
         if reply == QMessageBox.StandardButton.Yes:
-            self._apply_worker = ApplyWorker(selected_actions)
+            self._apply_worker = ApplyWorker(selected_actions, self._base_path)
             self._apply_worker.file_applied.connect(self._on_file_applied)
             self._apply_worker.apply_finished.connect(self._on_apply_finished)
             self._apply_worker.error.connect(self._on_apply_error)
@@ -294,6 +356,14 @@ class OrganizeTab(QWidget):
     def _set_ui_busy(self, busy: bool):
         self._analyze_btn.setEnabled(not busy)
         self._apply_btn.setEnabled(not busy and self._apply_btn.isEnabled())
+        self._export_btn.setEnabled(not busy and self._export_btn.isEnabled())
         if not busy:
             self._update_apply_button()
+            self._update_export_button()
+
+    def refresh_ai_client(self) -> None:
+        """Recreate AIClient with fresh config from settings."""
+        logger.info("Refreshing AIClient with updated settings")
+        self._ai_client = AIClient()
+        logger.info(f"New client configured: endpoint={self._ai_client.endpoint}, model={self._ai_client.model}")
 

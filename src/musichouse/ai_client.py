@@ -1,34 +1,63 @@
 """AI client for MusicHouse."""
 
 import json
+import random
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from typing import Any
 
 from musichouse import config
 from musichouse import log_setup as logging
-from musichouse.error_handling import APIConnectionError, APIParseError, APITimeoutError
+from musichouse.error_handling import (
+    APIConnectionError,
+    APIKeyError,
+    APIParseError,
+    APITimeoutError,
+)
 
 logger = logging.get_logger(__name__)
+
+
+def _should_retry_error(exc: Exception) -> bool:
+    """Return True if the exception warrants a retry."""
+    if isinstance(exc, APITimeoutError):
+        return True
+    if isinstance(exc, APIConnectionError):
+        # Retry only on 5xx or 429; never on 400/401/403
+        msg = str(exc)
+        for code in (500, 502, 503, 504, 429):
+            if f"{code}" in msg:
+                return True
+        return False
+    return False
 
 
 class AIClient:
     """Client for OpenAI-compatible API."""
 
+    DEFAULT_MAX_TOKENS = 2000
+
     def __init__(
         self, 
         endpoint: str | None = None, 
         model: str | None = None,
-        api_key: str | None = None
+        api_key: str | None = None,
+        max_tokens: int | None = None
     ):
         self.endpoint = endpoint or config.get_endpoint()
         self.model = model or config.get_model()
         self.api_key = api_key or config.get_api_key()
+        self.max_tokens = max_tokens if max_tokens is not None else self.DEFAULT_MAX_TOKENS
 
     def infer_tags(self, filename: str) -> dict[str, str]:
         """Infer artist and title from filename using AI."""
         prompt = f'Analyze: "{filename}". Return JSON with artist and title.'
-        return self._call_api(prompt)
+        result = self._call_api(prompt)
+        if result is None:
+            return {"artist": "Unknown", "title": "Unknown"}
+        return result
 
     def get_similar_artists(self, artist: str) -> list[str]:
         """Get similar artists."""
@@ -37,15 +66,20 @@ class AIClient:
         # result can be a list (from array response) or dict
         if isinstance(result, list):
             return result
+        if result is None:
+            return []
         return result.get("artists", [])
 
-    def get_similar_artists_json(self, artist: str) -> list[dict]:
+    def get_similar_artists_json(
+        self, artist: str, genres: list[str] | None = None
+    ) -> list[dict]:
         """Get similar artists as structured JSON.
         
         Prompts the LLM for a strict JSON array of objects with "artist" and "reason" fields.
         
         Args:
             artist: Seed artist name.
+            genres: Optional list of genres to include as context in the prompt.
             
         Returns:
             List of dicts with "artist" (str) and "reason" (str) keys.
@@ -55,9 +89,19 @@ class AIClient:
             APIParseError: If JSON parsing fails.
             APIConnectionError: If API call fails.
         """
+        if not self.api_key:
+            raise APIKeyError(
+                "No API key configured. Please set your API key in Settings."
+            )
+        
+        # Build prompt with optional genre context
+        genre_context = ""
+        if genres:
+            genre_context = f"\n\nThe artist's known genres are: {', '.join(genres)}. Use this to find more relevant similar artists."
+        
         prompt = f'''Provide ~8 artists similar to "{artist}". Return STRICT JSON array only, no markdown or prose.
 Each item: {{"artist": "<name>", "reason": "<one line explanation>"}}
-Example: [{{"artist": "Artist A", "reason": "Similar style"}}, {{"artist": "Artist B", "reason": "Same genre"}}]'''
+Example: [{{"artist": "Artist A", "reason": "Similar style"}}, {{"artist": "Artist B", "reason": "Same genre"}}]{genre_context}'''
         
         result = self._call_api(prompt)
         
@@ -65,18 +109,19 @@ Example: [{{"artist": "Artist A", "reason": "Similar style"}}, {{"artist": "Arti
         if not isinstance(result, list):
             raise TypeError(f"Expected list response, got {type(result).__name__}")
         
-        validated = []
+        validated: list[dict[str, str]] = []
         for i, item in enumerate(result):
             if not isinstance(item, dict):
                 raise TypeError(f"Item {i} is not a dict, got {type(item).__name__}")
             if "artist" not in item:
                 raise ValueError(f"Item {i} missing required 'artist' field")
-            if not isinstance(item["artist"], str) or not item["artist"].strip():
+            artist_val = item.get("artist")
+            if not isinstance(artist_val, str) or not artist_val.strip():
                 raise ValueError(f"Item {i} 'artist' must be non-empty string")
             reason = item.get("reason", "")
             if not isinstance(reason, str):
                 raise TypeError(f"Item {i} 'reason' must be string if present")
-            validated.append({"artist": item["artist"].strip(), "reason": reason.strip()})
+            validated.append({"artist": artist_val.strip(), "reason": reason.strip()})
         
         return validated
 
@@ -87,10 +132,32 @@ Example: [{{"artist": "Artist A", "reason": "Similar style"}}, {{"artist": "Arti
         # result can be a list (from array response) or dict
         if isinstance(result, list):
             return result
+        if result is None:
+            return []
         return result.get("genres", [])
 
-    def _call_api(self, prompt: str, system_prompt: str | None = None) -> dict[str, Any]:
-        """Call the API endpoint."""
+    def _call_api(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        is_cancelled: Callable[[], bool] | None = None
+    ) -> dict[str, Any] | None:
+        """Call the API endpoint with retry logic.
+        
+        Args:
+            prompt: User prompt to send.
+            system_prompt: Optional system message.
+            is_cancelled: Optional callback; if True, aborts retries with cancelled error.
+            
+        Returns:
+            Extracted result from API response.
+            
+        Raises:
+            APIKeyError: If no API key configured.
+            APITimeoutError: If request times out after retries.
+            APIConnectionError: If HTTP error or network failure.
+            APIParseError: If JSON parsing fails.
+        """
         if not self.api_key:
             logger.warning("No API key configured")
             return self._get_fallback_response(prompt)
@@ -102,79 +169,173 @@ Example: [{{"artist": "Artist A", "reason": "Similar style"}}, {{"artist": "Arti
                 {"role": "system", "content": system_content},
                 {"role": "user", "content": prompt}
             ],
-            "temperature": 0.3
+            "temperature": 0.3,
+            "max_tokens": self.max_tokens
         }
 
-        try:
-            data = json.dumps(payload).encode('utf-8')
-            req = urllib.request.Request(
-                self.endpoint, 
-                data=data,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self.api_key}"
-                },
-                method='POST'
-            )
-            
-            with urllib.request.urlopen(req, timeout=30) as response:
-                result = json.loads(response.read().decode('utf-8'))
-                return self._extract_result(result)
-                
-        except urllib.error.HTTPError as e:
-            # API returned an error status code (401, 403, 500, etc.)
-            error_msg = f"API error: {e.code} {e.reason}"
-            logger.error(error_msg)
+        max_retries = 2
+        base_delay = 0.5  # seconds
+        last_exc: Exception | None = None
+
+        for attempt in range(max_retries + 1):
             try:
+                data = json.dumps(payload).encode('utf-8')
+                req = urllib.request.Request(
+                    self.endpoint, 
+                    data=data,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {self.api_key}"
+                    },
+                    method='POST'
+                )
+                
+                with urllib.request.urlopen(req, timeout=30) as response:
+                    result = json.loads(response.read().decode('utf-8'))
+                    # Log token usage if present
+                    if "usage" in result:
+                        usage = result["usage"]
+                        logger.info(
+                            f"Token usage: prompt={usage.get('prompt_tokens', '?')} "
+                            f"completion={usage.get('completion_tokens', '?')} "
+                            f"total={usage.get('total_tokens', '?')}"
+                        )
+                    return self._extract_result(result)
+                    
+            except urllib.error.HTTPError as e:
+                last_exc = e
+                # Read body for error message
+                try:
+                    body = e.read().decode('utf-8', errors='ignore')
+                    body_excerpt = body[:200] if len(body) > 200 else body
+                except Exception:  # noqa: BLE001 - body is best-effort context; the HTTPError itself is the error
+                    body_excerpt = ""
+                
+                error_msg = f"API error: {e.code} {e.reason}"
+                if body_excerpt:
+                    error_msg += f" - {body_excerpt}"
+                
+                logger.error(error_msg)
+                
+                # Check for cancellation
+                if is_cancelled and is_cancelled():
+                    raise APIConnectionError(f"Request cancelled: {error_msg}")
+                
+                # Decide whether to retry
+                if e.code in (400, 401, 403):
+                    # Never retry client errors
+                    try:
+                        raise APIConnectionError(error_msg)
+                    finally:
+                        e.close()
+                
+                if e.code in (500, 502, 503, 504, 429) and attempt < max_retries:
+                    # Honor Retry-After header if present
+                    retry_after = e.headers.get('Retry-After')
+                    if retry_after:
+                        try:
+                            delay = min(float(retry_after), 10.0)  # Cap at 10s
+                        except ValueError:
+                            delay = base_delay * (2 ** attempt) + random.uniform(0, 0.5)
+                    else:
+                        delay = base_delay * (2 ** attempt) + random.uniform(0, 0.5)
+                    
+                    logger.info(f"Retryable error {e.code}, retrying in {delay:.2f}s (attempt {attempt + 1}/{max_retries})")
+                    time.sleep(delay)
+                    continue
+                
+                # No more retries
+                try:
+                    raise APIConnectionError(error_msg)
+                finally:
+                    e.close()
+                
+            except TimeoutError:
+                last_exc = exc = APITimeoutError("Request timed out after 30s")
+                logger.error(str(exc))
+                
+                # Check for cancellation
+                if is_cancelled and is_cancelled():
+                    raise APIConnectionError("Request cancelled: timed out")
+                
+                if attempt < max_retries:
+                    delay = base_delay * (2 ** attempt) + random.uniform(0, 0.5)
+                    logger.info(f"Timeout, retrying in {delay:.2f}s (attempt {attempt + 1}/{max_retries})")
+                    time.sleep(delay)
+                    continue
+                
+                raise exc
+                
+            except urllib.error.URLError as e:
+                last_exc = exc = APIConnectionError(
+                    f"Cannot connect to API: {e.reason}" if hasattr(e, 'reason') else f"Cannot connect to API: {e}"
+                )
+                logger.error(str(exc))
+                
+                # Check for cancellation
+                if is_cancelled and is_cancelled():
+                    raise APIConnectionError("Request cancelled: network error")
+                
+                if attempt < max_retries and _should_retry_error(exc):
+                    delay = base_delay * (2 ** attempt) + random.uniform(0, 0.5)
+                    logger.info(f"Network error, retrying in {delay:.2f}s (attempt {attempt + 1}/{max_retries})")
+                    time.sleep(delay)
+                    continue
+                
+                raise exc
+                
+            except ConnectionRefusedError as e:
+                last_exc = exc = APIConnectionError(f"Cannot connect to API: Connection refused ({e})")
+                logger.error(str(exc))
+                
+                if is_cancelled and is_cancelled():
+                    raise APIConnectionError("Request cancelled: connection refused")
+                
+                if attempt < max_retries and _should_retry_error(exc):
+                    delay = base_delay * (2 ** attempt) + random.uniform(0, 0.5)
+                    logger.info(f"Connection refused, retrying in {delay:.2f}s (attempt {attempt + 1}/{max_retries})")
+                    time.sleep(delay)
+                    continue
+                
+                raise exc
+                
+            except (ConnectionError, OSError) as e:
+                last_exc = exc = APIConnectionError(f"Cannot connect to API: {e}")
+                logger.error(str(exc))
+                
+                if is_cancelled and is_cancelled():
+                    raise APIConnectionError("Request cancelled: connection error")
+                
+                if attempt < max_retries and _should_retry_error(exc):
+                    delay = base_delay * (2 ** attempt) + random.uniform(0, 0.5)
+                    logger.info(f"Connection error, retrying in {delay:.2f}s (attempt {attempt + 1}/{max_retries})")
+                    time.sleep(delay)
+                    continue
+                
+                raise exc
+                
+            except json.JSONDecodeError as e:
+                error_msg = f"Failed to parse AI response: {e}"
+                logger.error(error_msg)
+                raise APIParseError(error_msg)
+                
+            except APIParseError:
+                raise
+                
+            except Exception as e:  # noqa: BLE001
+                error_msg = f"AI service error: {e}"
+                logger.error(error_msg)
                 raise APIConnectionError(error_msg)
-            finally:
-                e.close()
-            
-        except TimeoutError:
-            # Request timed out
-            error_msg = "Request timed out after 30s"
-            logger.error(error_msg)
-            raise APITimeoutError(error_msg)
-            
-            
-        except urllib.error.URLError as e:
-            # Network errors (connection refused, DNS failure, etc.)
-            error_msg = f"Cannot connect to API: {e.reason}" if hasattr(e, 'reason') else f"Cannot connect to API: {e}"
-            logger.error(error_msg)
-            raise APIConnectionError(error_msg)
-            
-        except ConnectionRefusedError:
-            # Connection refused
-            error_msg = "Cannot connect to API: Connection refused"
-            logger.error(error_msg)
-            raise APIConnectionError(error_msg)
-            
-        except (ConnectionError, OSError) as e:
-            # Connection errors
-            error_msg = f"Cannot connect to API: {e}"
-            logger.error(error_msg)
-            raise APIConnectionError(error_msg)
-            
-        except json.JSONDecodeError as e:
-            # Invalid JSON in API response
-            error_msg = f"Failed to parse AI response: {e}"
-            logger.error(error_msg)
-            raise APIParseError(error_msg)
-            
-        except APIParseError:
-            # Re-raise parse errors as-is
-            raise
-            
-        except Exception as e:  # noqa: BLE001
-            # Catch-all for any other unexpected errors
-            error_msg = f"AI service error: {e}"
-            logger.error(error_msg)
-            raise APIConnectionError(error_msg)
+        
+        # Should not reach here, but just in case
+        if last_exc:
+            raise last_exc
             
 
 
     def _extract_result(self, response: dict[str, Any]) -> dict[str, Any]:
         """Extract JSON from LLM response robustly."""
+        content: str | None = None
         try:
             if "choices" not in response or not response["choices"]:
                 error_msg = "Failed to parse AI response: no choices in response"
@@ -182,6 +343,10 @@ Example: [{{"artist": "Artist A", "reason": "Similar style"}}, {{"artist": "Arti
                 raise APIParseError(error_msg)
                 
             content = response["choices"][0]["message"]["content"]
+            if content is None:
+                error_msg = "Failed to parse AI response: content is null"
+                logger.error(error_msg)
+                raise APIParseError(error_msg)
             
             # Primary: use raw_decode which properly handles nested JSON
             decoder = json.JSONDecoder()
@@ -192,6 +357,9 @@ Example: [{{"artist": "Artist A", "reason": "Similar style"}}, {{"artist": "Arti
         except json.JSONDecodeError:
             # Fallback: try to find JSON-like pattern with regex
             import re
+            
+            # content is guaranteed to be str here due to the check above
+            assert content is not None
             
             # Try object first
             obj_match = re.search(r'\{.*\}', content, re.DOTALL)
@@ -247,10 +415,26 @@ Example: [{{"artist": "Artist A", "reason": "Similar style"}}, {{"artist": "Arti
         """
         system_prompt = "You are a music library organizer. Analyze the folder structure and artist genres. Suggest file moves and folder renames. Return valid JSON with 'moves' and 'renames' arrays only, no explanation."
         
+        # Cap folder_structure at 20 files per folder
+        truncated: dict[str, int] = {}
+        bounded_structure: dict[str, list[dict[str, str]]] = {}
+        for folder, files in folder_structure.items():
+            if len(files) > 20:
+                truncated[folder] = len(files) - 20
+                bounded_structure[folder] = files[:20]
+            else:
+                bounded_structure[folder] = files
+        
+        # Build truncation notice
+        truncation_note = ""
+        if truncated:
+            note_parts = [f"{folder}: {count} file(s) omitted" for folder, count in truncated.items()]
+            truncation_note = "\n\nNOTE: The following folders were truncated to 20 files each: " + "; ".join(note_parts)
+        
         user_prompt = f"""Analyze this music library structure and suggest organization improvements.
 
 Folder Structure:
-{json.dumps(folder_structure, indent=2)}
+{json.dumps(bounded_structure, indent=2)}{truncation_note}
 
 Artist Genres:
 {json.dumps(artist_genres, indent=2)}
@@ -261,15 +445,17 @@ Return JSON with "moves" and "renames" arrays. Each move has "from", "to", "reas
             result = self._call_api(user_prompt, system_prompt)
             # Ensure result has the expected structure
             if not isinstance(result, dict):
-                logger.warning("Unexpected result type, returning empty results")
-                return {"moves": [], "renames": []}
+                raise TypeError(f"Expected dict response, got {type(result).__name__}")
             return {
                 "moves": result.get("moves", []),
                 "renames": result.get("renames", [])
             }
-        except Exception:  # noqa: BLE001
-            logger.warning("Failed to get organization suggestions, returning empty results")
-            return {"moves": [], "renames": []}
+        except (APIConnectionError, APIParseError, APITimeoutError, APIKeyError) as e:
+            # Re-raise typed errors wrapped in RuntimeError
+            raise RuntimeError(f"AI analysis failed: {type(e).__name__}") from e
+        except Exception as e:
+            # Wrap unexpected errors
+            raise RuntimeError(f"AI analysis failed: {e}") from e
 
     def _get_fallback_response(self, prompt: str) -> dict[str, Any]:
         """Generate fallback response when API fails."""

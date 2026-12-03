@@ -268,6 +268,116 @@ class TestTagPreviewDialog:
 
 
 # ============================================================================
+# write_tags() Undo Journal Tests
+# ============================================================================
+
+class TestWriteTagsUndoJournal:
+    """Tests for write_tags() undo journal integration."""
+
+    def test_write_tags_creates_undo_journal_on_change(self, temp_dir, tmp_path):
+        """Test that write_tags creates undo journal entry when tags change."""
+        import musichouse.undo
+        from musichouse.undo import list_entries
+        
+        # Monkeypatch journal path
+        journal_path = tmp_path / "journal.jsonl"
+        original_journal_path = musichouse.undo._default_journal_path
+        musichouse.undo._default_journal_path = lambda: journal_path
+        
+        try:
+            mp3_file = temp_dir / "test.mp3"
+            mp3_file.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+            
+            with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
+                mock_audiofile = MagicMock()
+                mock_tag = MagicMock()
+                mock_tag.artist = "Old Artist"
+                mock_tag.title = "Old Title"
+                mock_audiofile.tag = mock_tag
+                mock_load.return_value = mock_audiofile
+                
+                # Use force=True to bypass "tags already exist" check
+                result = write_tags(mp3_file, "New Artist", "New Title", force=True)
+                
+                assert result is True
+                
+                # Verify journal entry was created
+                entries = list_entries(journal_path=journal_path, path=str(mp3_file))
+                assert len(entries) == 1
+                assert entries[0]["old_artist"] == "Old Artist"
+                assert entries[0]["old_title"] == "Old Title"
+                assert entries[0]["new_artist"] == "New Artist"
+                assert entries[0]["new_title"] == "New Title"
+        finally:
+            musichouse.undo._default_journal_path = original_journal_path
+
+    def test_write_tags_skips_journal_when_no_change(self, temp_dir, tmp_path):
+        """Test that write_tags doesn't create journal when values unchanged."""
+        import musichouse.undo
+        from musichouse.undo import list_entries
+        
+        journal_path = tmp_path / "journal.jsonl"
+        original_journal_path = musichouse.undo._default_journal_path
+        musichouse.undo._default_journal_path = lambda: journal_path
+        
+        try:
+            mp3_file = temp_dir / "test.mp3"
+            mp3_file.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+            
+            with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
+                mock_audiofile = MagicMock()
+                mock_tag = MagicMock()
+                mock_tag.artist = "Same Artist"
+                mock_tag.title = "Same Title"
+                mock_audiofile.tag = mock_tag
+                mock_load.return_value = mock_audiofile
+                
+                # Write same values
+                result = write_tags(mp3_file, "Same Artist", "Same Title")
+                
+                assert result is True
+                
+                # No journal entry since values didn't change
+                entries = list_entries(journal_path=journal_path, path=str(mp3_file))
+                assert len(entries) == 0
+        finally:
+            musichouse.undo._default_journal_path = original_journal_path
+
+    def test_write_tags_empty_old_tags_creates_journal(self, temp_dir, tmp_path):
+        """Test that write_tags creates journal when old tags are empty."""
+        import musichouse.undo
+        from musichouse.undo import list_entries
+        
+        journal_path = tmp_path / "journal.jsonl"
+        original_journal_path = musichouse.undo._default_journal_path
+        musichouse.undo._default_journal_path = lambda: journal_path
+        
+        try:
+            mp3_file = temp_dir / "test.mp3"
+            mp3_file.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+            
+            with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
+                mock_audiofile = MagicMock()
+                mock_tag = MagicMock()
+                mock_tag.artist = ""  # Empty old tags
+                mock_tag.title = ""
+                mock_audiofile.tag = mock_tag
+                mock_load.return_value = mock_audiofile
+                
+                result = write_tags(mp3_file, "New Artist", "New Title")
+                
+                assert result is True
+                
+                entries = list_entries(journal_path=journal_path, path=str(mp3_file))
+                assert len(entries) == 1
+                assert entries[0]["old_artist"] == ""
+                assert entries[0]["old_title"] == ""
+                assert entries[0]["new_artist"] == "New Artist"
+        finally:
+            musichouse.undo._default_journal_path = original_journal_path
+
+
+# ============================================================================
 # Edge Case Tests
 # ============================================================================
 

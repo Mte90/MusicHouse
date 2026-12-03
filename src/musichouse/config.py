@@ -18,6 +18,7 @@ DEFAULT_CONFIG = {
     "api_key": "",
     "last_directory": "",
     "exclude_dirs": [".git", "node_modules", ".Trash", "__pycache__"],
+    "language": "system",  # "system" | "en" | "it"
 }
 
 
@@ -146,6 +147,7 @@ def _save_config(config: dict) -> None:
         "api_key": config["api_key"],
         "last_directory": config.get("last_directory", ""),
         "exclude_dirs": config.get("exclude_dirs", [".git", "node_modules", ".Trash", "__pycache__"]),
+        "language": config.get("language", "system"),
     }
 
     # Atomic write: write to temp file, then rename
@@ -235,3 +237,22 @@ def get_exclude_dirs() -> list:
 
 def set_exclude_dirs(exclude_dirs: list) -> None:
     update_config({"exclude_dirs": exclude_dirs})
+
+
+def get_language() -> str:
+    """Get preferred language setting.
+    
+    Returns:
+        Language code: "system" (default), "en", or "it"
+    """
+    config = _load_config()
+    return config.get("language", "system")
+
+
+def set_language(language: str) -> None:
+    """Set preferred language.
+    
+    Args:
+        language: Language code ("system", "en", or "it")
+    """
+    update_config({"language": language})

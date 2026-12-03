@@ -62,7 +62,7 @@ class MainWindow(QMainWindow):
     
     def _setup_ui(self) -> None:
         """Set up the main window UI."""
-        self.setWindowTitle("MusicHouse")
+        self.setWindowTitle(self.tr("MusicHouse"))
         self.setMinimumSize(800, 600)
         
         # Central widget
@@ -98,54 +98,54 @@ class MainWindow(QMainWindow):
         menubar = self.menuBar()
         
         # File menu
-        file_menu = menubar.addMenu("&File")
+        file_menu = menubar.addMenu(self.tr("&File"))
         
-        scan_action = QAction("&Scan", self)
+        scan_action = QAction(self.tr("&Scan"), self)
         scan_action.setShortcut("Ctrl+O")
         scan_action.triggered.connect(self._start_scan)
-        scan_action.setStatusTip("Scan a directory for MP3 files")
+        scan_action.setStatusTip(self.tr("Scan a directory for MP3 files"))
         file_menu.addAction(scan_action)
         
-        settings_action = QAction("&Settings", self)
+        settings_action = QAction(self.tr("&Settings"), self)
         settings_action.setShortcut("Ctrl+,")
         settings_action.triggered.connect(self._open_settings)
-        settings_action.setStatusTip("Open settings dialog")
+        settings_action.setStatusTip(self.tr("Open settings dialog"))
         file_menu.addAction(settings_action)
         
         file_menu.addSeparator()
         
-        exit_action = QAction("E&xit", self)
+        exit_action = QAction(self.tr("E&xit"), self)
         exit_action.setShortcut("Alt+F4")
         exit_action.triggered.connect(self.close)
-        exit_action.setStatusTip("Exit application")
+        exit_action.setStatusTip(self.tr("Exit application"))
         file_menu.addAction(exit_action)
         
         # Edit menu
-        edit_menu = menubar.addMenu("&Edit")
+        edit_menu = menubar.addMenu(self.tr("&Edit"))
         
-        stop_action = QAction("&Stop", self)
+        stop_action = QAction(self.tr("&Stop"), self)
         stop_action.setShortcut("Esc")
         stop_action.triggered.connect(self._stop_scan)
-        stop_action.setStatusTip("Stop current scan")
+        stop_action.setStatusTip(self.tr("Stop current scan"))
         edit_menu.addAction(stop_action)
         
         # Help menu
-        help_menu = menubar.addMenu("&Help")
+        help_menu = menubar.addMenu(self.tr("&Help"))
         
-        about_action = QAction("&About", self)
+        about_action = QAction(self.tr("&About"), self)
         about_action.triggered.connect(self._show_about)
-        about_action.setStatusTip("Show about dialog")
+        about_action.setStatusTip(self.tr("Show about dialog"))
         help_menu.addAction(about_action)
     
     def _show_about(self) -> None:
         """Show about dialog."""
         QMessageBox.about(
             self,
-            "About MusicHouse",
-            "<b>MusicHouse</b><br/>"
-            "MP3 Tag Correction Tool<br/><br/>"
-            "Version 1.0<br/>"
-            "A tool for fixing missing MP3 metadata."
+            self.tr("About MusicHouse"),
+            self.tr("<b>MusicHouse</b><br/>"
+                    "MP3 Tag Correction Tool<br/><br/>"
+                    "Version 1.0<br/>"
+                    "A tool for fixing missing MP3 metadata.")
         )
     
     def _setup_toolbar(self) -> None:
@@ -155,40 +155,40 @@ class MainWindow(QMainWindow):
         toolbar_layout.setContentsMargins(0, 0, 0, 0)
         
         # Scan button
-        self._scan_btn = QPushButton("Scan")
+        self._scan_btn = QPushButton(self.tr("Scan"))
         self._scan_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon))
         self._scan_btn.clicked.connect(self._start_scan)
-        self._scan_btn.setToolTip("Scan a directory for MP3 files (Ctrl+O)")
+        self._scan_btn.setToolTip(self.tr("Scan a directory for MP3 files (Ctrl+O)"))
         toolbar_layout.addWidget(self._scan_btn)
         
         # Settings button
-        self._settings_btn = QPushButton("Settings")
+        self._settings_btn = QPushButton(self.tr("Settings"))
         self._settings_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView))
         self._settings_btn.clicked.connect(self._open_settings)
-        self._settings_btn.setToolTip("Open settings dialog (Ctrl+,)")
+        self._settings_btn.setToolTip(self.tr("Open settings dialog (Ctrl+,)"))
         toolbar_layout.addWidget(self._settings_btn)
         
         # Pause/Resume button
-        self._pause_btn = QPushButton("Pause")
+        self._pause_btn = QPushButton(self.tr("Pause"))
         self._pause_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPause))
         self._pause_btn.clicked.connect(self._toggle_pause)
         self._pause_btn.setEnabled(False)
-        self._pause_btn.setToolTip("Pause the current scan")
+        self._pause_btn.setToolTip(self.tr("Pause the current scan"))
         toolbar_layout.addWidget(self._pause_btn)
         
         # Stop button
-        self._stop_btn = QPushButton("Stop")
+        self._stop_btn = QPushButton(self.tr("Stop"))
         self._stop_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogCloseButton))
         self._stop_btn.clicked.connect(self._stop_scan)
         self._stop_btn.setEnabled(False)
-        self._stop_btn.setToolTip("Stop the current scan (Esc)")
+        self._stop_btn.setToolTip(self.tr("Stop the current scan (Esc)"))
         toolbar_layout.addWidget(self._stop_btn)
         
         toolbar_layout.addStretch()
     
     def _setup_statusbar(self) -> None:
         """Set up the status bar."""
-        self._status_label = QLabel("Ready")
+        self._status_label = QLabel(self.tr("Ready"))
         # DPI-safe: use minimum height based on font metrics instead of fixed height
         font_height = self._status_label.fontMetrics().height()
         self._status_label.setMinimumHeight(font_height + 4)
@@ -213,28 +213,28 @@ class MainWindow(QMainWindow):
         
         # Fixer tab
         self._fixer_tab = FixerTab()
-        self._tab_widget.addTab(self._fixer_tab, "Fixer")
+        self._tab_widget.addTab(self._fixer_tab, self.tr("Fixer"))
         
         # Leaderboard tab
         self._leaderboard_tab = LeaderboardTab()
-        self._tab_widget.addTab(self._leaderboard_tab, "Leaderboard")
+        self._tab_widget.addTab(self._leaderboard_tab, self.tr("Leaderboard"))
         
         # AI tab
         self._ai_tab = AITab()
-        self._tab_widget.addTab(self._ai_tab, "AI Suggestions")
+        self._tab_widget.addTab(self._ai_tab, self.tr("AI Suggestions"))
         
         # Duplicates tab
         from musichouse.leaderboard_cache import LeaderboardCache
         cache = LeaderboardCache()
         self._duplicates_tab = DuplicatesTab(cache)
-        self._tab_widget.addTab(self._duplicates_tab, "Duplicates")
+        self._tab_widget.addTab(self._duplicates_tab, self.tr("Duplicates"))
         
         # Organize tab
         from musichouse.ai_client import AIClient
         ai_client = AIClient()
         base_path = Path(config.get_last_directory()) if config.get_last_directory() else Path.home()
         self._organize_tab = OrganizeTab(cache, ai_client, base_path)
-        self._tab_widget.addTab(self._organize_tab, "Organize")
+        self._tab_widget.addTab(self._organize_tab, self.tr("Organize"))
     
     def _connect_signals(self) -> None:
         """Connect signals from ScanWorker to slots."""
@@ -248,7 +248,7 @@ class MainWindow(QMainWindow):
         last_dir = config.get_last_directory() or str(Path.home())
         directory = QFileDialog.getExistingDirectory(
             self,
-            "Select directory to scan",
+            self.tr("Select directory to scan"),
             last_dir
         )
         
@@ -262,13 +262,13 @@ class MainWindow(QMainWindow):
         self._is_scanning = True
         
         # Update UI
-        self._status_label.setText("Scanning filesystem... (0 files found)")
+        self._status_label.setText(self.tr("Scanning filesystem... (0 files found)"))
         self._progress_bar.setVisible(True)
         self._progress_bar.setRange(0, 0)
         self._scan_btn.setEnabled(False)
         self._scan_btn.setEnabled(False)
         self._pause_btn.setEnabled(True)
-        self._pause_btn.setText("Pause")
+        self._pause_btn.setText(self.tr("Pause"))
         
         # Initialize leaderboard
         self._leaderboard = Leaderboard()
@@ -298,13 +298,13 @@ class MainWindow(QMainWindow):
         
         if self._scan_worker.is_paused():
             self._scan_worker.resume()
-            self._pause_btn.setText("Pause")
+            self._pause_btn.setText(self.tr("Pause"))
             self._pause_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPause))
-            self._status_label.setText("Scanning (resumed)")
+            self._status_label.setText(self.tr("Scanning (resumed)"))
             logger.debug("Scan resumed")
         else:
             self._scan_worker.pause()
-            self._pause_btn.setText("Resume")
+            self._pause_btn.setText(self.tr("Resume"))
             self._pause_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
             self._status_label.setText("Scan paused")
             logger.debug("Scan paused")
@@ -332,14 +332,15 @@ class MainWindow(QMainWindow):
             # Reset UI
             self._scan_btn.setEnabled(True)
             self._pause_btn.setEnabled(False)
-            self._pause_btn.setText("Pause")
-            self._status_label.setText("Scan stopped")
+            self._pause_btn.setText(self.tr("Pause"))
+            self._status_label.setText(self.tr("Scan stopped"))
             logger.info("Scan stopped")
     
     def _open_settings(self) -> None:
         """Open settings dialog."""
         dialog = SettingsDialog(self)
         dialog.settings_saved.connect(self._ai_tab.refresh_ai_client)
+        dialog.settings_saved.connect(self._organize_tab.refresh_ai_client)
         dialog.exec()
         logger.info("Settings opened")
     
@@ -432,23 +433,25 @@ class MainWindow(QMainWindow):
         self._is_scanning = False
         self._scan_btn.setEnabled(True)
         self._pause_btn.setEnabled(False)
-        self._pause_btn.setText("Pause")
+        self._pause_btn.setText(self.tr("Pause"))
         self._stop_btn.setEnabled(False)
         # Show final status with statistics if available
         if self._scan_stats_summary:
             new_count, modified_count, skipped_count = self._scan_stats_summary
             if skipped_count > 0:
                 self._status_label.setText(
-                    f"Scan complete: {len(files)} files processed "
-                    f"({new_count} new, {modified_count} modified, {skipped_count} skipped)"
+                    self.tr("Scan complete: {total} files processed ({new} new, {modified} modified, {skipped} skipped)").format(
+                        total=len(files), new=new_count, modified=modified_count, skipped=skipped_count
+                    )
                 )
             else:
                 self._status_label.setText(
-                    f"Scan complete: {len(files)} files found "
-                    f"({new_count} new, {modified_count} modified)"
+                    self.tr("Scan complete: {total} files found ({new} new, {modified} modified)").format(
+                        total=len(files), new=new_count, modified=modified_count
+                    )
                 )
         else:
-            self._status_label.setText(f"Scan complete: {len(files)} files found")
+            self._status_label.setText(self.tr("Scan complete: {total} files found").format(total=len(files)))
         
         # Populate fixer tab
         logger.info("Loading fixer tab from scan cache...")
@@ -502,10 +505,10 @@ class MainWindow(QMainWindow):
         self._is_scanning = False
         self._scan_btn.setEnabled(True)
         self._pause_btn.setEnabled(False)
-        self._pause_btn.setText("Pause")
+        self._pause_btn.setText(self.tr("Pause"))
         self._stop_btn.setEnabled(False)
-        self._status_label.setText("Error")
-        QMessageBox.critical(self, "Scan Error", error_msg)
+        self._status_label.setText(self.tr("Error"))
+        QMessageBox.critical(self, self.tr("Scan Error"), error_msg)
         self._progress_bar.setVisible(False)
     
     def _on_db_update_request(self, files: list[Path]) -> None:
@@ -522,8 +525,8 @@ class MainWindow(QMainWindow):
         if self._is_scanning and self._scan_worker:
             reply = QMessageBox.question(
                 self,
-                "Scan in Progress",
-                "Scan is still running. Stop and exit?",
+                self.tr("Scan in Progress"),
+                self.tr("Scan is still running. Stop and exit?"),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             )
             
@@ -543,7 +546,7 @@ class MainWindow(QMainWindow):
                 # Reset UI elements
                 self._scan_btn.setEnabled(True)
                 self._pause_btn.setEnabled(False)
-                self._pause_btn.setText("Pause")
+                self._pause_btn.setText(self.tr("Pause"))
                 self._status_label.setText("Scan stopped")
                 logger.info("Scan stopped during window close")
                 
