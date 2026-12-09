@@ -263,6 +263,30 @@ class LeaderboardCache:
             return (row['fingerprint'], row['duration'])
         return (None, None)
 
+    def get_fingerprinted_paths(self) -> set[str]:
+        """Paths of scan_cache rows that already have a fingerprint (single query).
+
+        Lets the fingerprint worker skip already-done files with O(1) set
+        membership instead of one SELECT per path (12k+ on a real library).
+        """
+        conn = self._get_connection()
+        cursor = conn.execute(
+            "SELECT path FROM scan_cache WHERE fingerprint IS NOT NULL"
+        )
+        return {row[0] for row in cursor.fetchall()}
+
+    def count_fingerprints(self) -> int:
+        """Count scan_cache rows that already have a fingerprint.
+
+        Used to show resume progress (files are fingerprinted incrementally
+        and committed per file, so a restart continues where it left off).
+        """
+        conn = self._get_connection()
+        cursor = conn.execute(
+            "SELECT COUNT(*) FROM scan_cache WHERE fingerprint IS NOT NULL"
+        )
+        return int(cursor.fetchone()[0])
+
     def set_fingerprint(self, path: str, fingerprint: bytes, duration: float) -> None:
         """Set fingerprint and duration for a file in scan_cache.
         

@@ -240,8 +240,8 @@ class TestTagFixWorker:
             worker.progress.connect(on_progress)
             worker.finished.connect(on_finished)
 
-            # Set cancelled flag before run (synchronous test)
-            worker._cancelled = True
+            # Cancel before run (synchronous test) via the public API
+            worker.cancel()
             worker.run()
 
         # Verify no files were processed

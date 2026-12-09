@@ -231,6 +231,51 @@ class TestParseFilename:
         filename = "北京 - 歌曲.mp3"
         result = parse_filename(filename)
         assert result == ("北京", "歌曲")
+
+    def test_pipe_truncation_title_only(self):
+        """Test pipe truncation in title: 'Song | Official Video.mp3' → title 'Song'."""
+        filename = "Song | Official Video.mp3"
+        result = parse_filename(filename)
+        assert result == ("Song", "Song")
+
+    def test_pipe_truncation_with_artist_separator(self):
+        """Test pipe truncation after artist separator: 'Cerrone - Hell | Official Visualizer.mp3'."""
+        filename = "Cerrone - Hell | Official Visualizer.mp3"
+        result = parse_filename(filename)
+        assert result == ("Cerrone", "Hell")
+
+    def test_pipe_in_artist_part(self):
+        """Test pipe in artist part: 'Artist | Remix - Title.mp3'."""
+        filename = "Artist | Remix - Title.mp3"
+        result = parse_filename(filename)
+        # Pipe truncates at first |, so name becomes "Artist ", then stripped to "Artist"
+        # No hyphen in "Artist", so both artist and title are "Artist"
+        assert result == ("Artist", "Artist")
+
+    def test_pipe_multiple_occurrences(self):
+        """Test multiple pipes: truncate at first one only."""
+        filename = "Song | Video | Live.mp3"
+        result = parse_filename(filename)
+        assert result == ("Song", "Song")
+
+    def test_pipe_no_separator_before(self):
+        """Test pipe without artist separator: 'Just a Song | Title.mp3'."""
+        filename = "Just a Song | Title.mp3"
+        result = parse_filename(filename)
+        # After pipe truncation: "Just a Song", no hyphen so both artist and title are "Just a Song"
+        assert result == ("Just a Song", "Just a Song")
+
+    def test_pipe_with_spacing_variations(self):
+        """Test pipe with various spacing: 'Song|Video.mp3' and 'Song | Video.mp3'."""
+        # No space before pipe
+        result1 = parse_filename("Song|Official.mp3")
+        assert result1 == ("Song", "Song")
+        # Space before pipe
+        result2 = parse_filename("Song | Official.mp3")
+        assert result2 == ("Song", "Song")
+        # Space after pipe
+        result3 = parse_filename("Song| Official.mp3")
+        assert result3 == ("Song", "Song")
 # ============================================================================
 # Tests for validate_filename_pattern()
 # ============================================================================
@@ -464,7 +509,7 @@ class TestWithRealTestData:
 
     def test_parse_real_mp3_file(self):
         """Test parsing an actual MP3 file from test data."""
-        test_data_dir = Path("tests/data")
+        test_data_dir = Path(__file__).resolve().parent / "data"
         if not test_data_dir.exists():
             pytest.skip("Test data directory not found")
         
@@ -480,7 +525,8 @@ class TestWithRealTestData:
 
     def test_validate_real_mp3_file(self):
         """Test validation of an actual MP3 file from test data."""
-        test_data_dir = Path("tests/data")
+        # F2: CWD-independent path anchored to test file
+        test_data_dir = Path(__file__).resolve().parent / "data"
         if not test_data_dir.exists():
             pytest.skip("Test data directory not found")
         
@@ -497,7 +543,7 @@ class TestWithRealTestData:
 
     def test_parse_solo_title_file(self):
         """Test parsing a solo title MP3 file."""
-        test_data_dir = Path("tests/data")
+        test_data_dir = Path(__file__).resolve().parent / "data"
         if not test_data_dir.exists():
             pytest.skip("Test data directory not found")
         
@@ -513,7 +559,7 @@ class TestWithRealTestData:
 
     def test_parse_multiple_hyphens_file(self):
         """Test parsing MP3 file with multiple hyphens."""
-        test_data_dir = Path("tests/data")
+        test_data_dir = Path(__file__).resolve().parent / "data"
         if not test_data_dir.exists():
             pytest.skip("Test data directory not found")
         
@@ -572,7 +618,7 @@ class TestParseFilenameFallback:
     def test_reaches_unknown_with_mocked_root(self):
         """Test that function returns Unknown when all parents are whitespace."""
         from unittest.mock import MagicMock
-
+        
         from musichouse.parser import get_artist_from_folder
         
         # Create mock file path where all parents have whitespace names
@@ -588,3 +634,97 @@ class TestParseFilenameFallback:
         
         result = get_artist_from_folder(mock_file)
         assert result == "Unknown"
+
+
+class TestParseFilenameCoverage:
+    """Additional tests for parse_filename to cover missing branches."""
+    
+    def test_parse_filename_track_number_with_folder_artist(self, temp_dir):
+        """Test parse_filename with track number prefix and folder artist (lines 76-78)."""
+        # Create a file in a folder with a valid artist name
+        folder = temp_dir / "The Band Name"
+        folder.mkdir()
+        mp3_file = folder / "01 Song Title.mp3"
+        mp3_file.write_bytes(b"dummy")
+        
+        artist, title = parse_filename(mp3_file.name, mp3_file)
+        
+        # Should use folder artist since it's valid and not "Unknown"
+        assert artist == "The Band Name"
+        assert title == "Song Title"
+    
+    def test_parse_filename_track_number_without_folder_artist(self, temp_dir):
+        """Test parse_filename with track number prefix but no folder artist (line 79)."""
+        # Create a file in a folder named "Unknown"
+        folder = temp_dir / "Unknown"
+        folder.mkdir()
+        mp3_file = folder / "01 Song Title.mp3"
+        mp3_file.write_bytes(b"dummy")
+        
+        artist, title = parse_filename(mp3_file.name, mp3_file)
+        
+        # Should return empty artist since folder is "Unknown"
+        assert artist == ""
+        assert title == "Song Title"
+    
+    def test_parse_filename_digit_name_with_folder_artist(self, temp_dir):
+        """Test parse_filename with digit-only name and folder artist (lines 89-95)."""
+        # Create a file with digit-only name in a folder with valid artist
+        folder = temp_dir / "Best Artist Ever"
+        folder.mkdir()
+        mp3_file = folder / "123.mp3"
+        mp3_file.write_bytes(b"dummy")
+        
+        artist, title = parse_filename(mp3_file.name, mp3_file)
+        
+        # Should use folder artist since name is digit and folder is valid
+        assert artist == "Best Artist Ever"
+        assert title == "123"
+    
+    def test_parse_filename_digit_name_without_folder_artist(self, temp_dir):
+        """Test parse_filename with digit-only name but no folder artist."""
+        # Create a file with digit-only name in "Unknown" folder
+        folder = temp_dir / "Unknown"
+        folder.mkdir()
+        mp3_file = folder / "456.mp3"
+        mp3_file.write_bytes(b"dummy")
+        
+        artist, title = parse_filename(mp3_file.name, mp3_file)
+        
+        # Should return digit as both artist and title since folder is "Unknown"
+        assert artist == "456"
+        assert title == "456"
+    
+    def test_parse_filename_no_artist_match_empty_title(self, temp_dir):
+        """Test parse_filename when no_artist_match.group(2) is empty after strip (branch 73->82)."""
+        # Create a file with number followed by only whitespace (edge case)
+        # The regex r'^(\d+)\s+(.+)$' requires at least one char after space
+        # So we need to test a case where title.strip() returns empty
+        folder = temp_dir / "Some Artist"
+        folder.mkdir()
+        # File with number, space, and only whitespace before extension
+        mp3_file = folder / "01   .mp3"  # 01 followed by spaces and dot
+        mp3_file.write_bytes(b"dummy")
+        
+        artist, title = parse_filename(mp3_file.name, mp3_file)
+        
+        # When title is empty after stripping, should fall through to line 82
+        # The name becomes "01   .mp3" stripped = "01   .mp3" which is not empty
+        # Then it continues to line 88 and uses folder artist
+        assert artist == "Some Artist"
+        # Title will be "01   " (the name without extension) since no match
+        assert title == "01   "
+    
+    def test_parse_filename_non_digit_name_with_folder_artist(self, temp_dir):
+        """Test parse_filename with non-digit name and folder artist (line 95)."""
+        # Create a file with non-digit name in a folder with valid artist
+        folder = temp_dir / "Great Artist"
+        folder.mkdir()
+        mp3_file = folder / "My Song.mp3"
+        mp3_file.write_bytes(b"dummy")
+        
+        artist, title = parse_filename(mp3_file.name, mp3_file)
+        
+        # Should use folder artist since name is not a digit and folder is valid
+        assert artist == "Great Artist"
+        assert title == "My Song"

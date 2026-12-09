@@ -3,7 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QPushButton
 
 from musichouse.ui.ai_tab import AITab
 from musichouse.ui.ai_worker import AIWorker
@@ -37,6 +37,10 @@ def test_ai_tab_construction(app, qtbot):
     assert tab._genre_label.text() == "Genres: None"
     # Empty label stays hidden until a load reports no data
     assert not tab._empty_label.isVisible()
+    # Verify only ONE 'Get Similar Artists' button exists (no duplicate)
+    layout_buttons = [tab._layout.itemAt(i).widget() for i in range(tab._layout.count())]
+    similar_artist_buttons = [b for b in layout_buttons if isinstance(b, QPushButton) and b.text() == "Get Similar Artists"]
+    assert len(similar_artist_buttons) == 1, "Expected exactly one 'Get Similar Artists' button"
 
 
 def test_load_artists_populates_combo(ai_tab, qtbot):
@@ -533,7 +537,7 @@ def test_suggest_error_handler_with_cache(mocker, ai_tab_with_artists, qtbot):
     mock_cache.return_value = mock_cache_instance
     ai_tab_with_artists._suggestion_cache = mock_cache_instance
 
-    ai_tab_with_artists._on_suggest_error("Test error")
+    ai_tab_with_artists._on_suggest_error("Test seed", "Test error")
 
     mock_cache_instance.close.assert_called_once()
     assert "Error" in ai_tab_with_artists._genre_label.text()
@@ -565,7 +569,7 @@ def test_on_suggest_error_without_cache(ai_tab_with_artists, qtbot):
     if hasattr(ai_tab_with_artists, '_suggestion_cache'):
         delattr(ai_tab_with_artists, '_suggestion_cache')
     
-    ai_tab_with_artists._on_suggest_error("Test error")
+    ai_tab_with_artists._on_suggest_error("Test seed", "Test error")
     
     # Should still set error state without crashing
     assert "Error" in ai_tab_with_artists._genre_label.text()
@@ -656,3 +660,55 @@ def test_on_worker_finished_without_genres_prefix(ai_tab_with_artists, qtbot):
     assert "Test result" in ai_tab_with_artists._suggestions_display.toPlainText()
     # Genre label should not be updated (since no "Genres: " prefix)
     # The exact behavior depends on what the genre_label was before
+
+class TestCustomTasteSearch:
+    """T45: free artist list + optional custom prompt -> AI similar search."""
+
+    def test_parse_artist_input(self):
+        from musichouse.ui.ai_tab import parse_artist_input
+
+        assert parse_artist_input("A, B; C\n\n  D  , A ") == ["A", "B", "C", "D"]
+        assert parse_artist_input("   \n, ;") == []
+        assert parse_artist_input("") == []
+        assert parse_artist_input("") == []
+        many = ", ".join(f"Artist {i}" for i in range(30))
+        assert len(parse_artist_input(many)) == 20  # capped
+
+    def test_custom_widgets_exist(self, qapp, temp_dir):
+        with patch("musichouse.leaderboard_cache.LeaderboardCache") as mock_cache:
+            mock_cache.return_value = MagicMock()
+            tab = AITab()
+            assert tab._custom_artists_input is not None
+            assert tab._custom_prompt_input is not None
+            assert tab._custom_suggest_button is not None
+
+    def test_empty_list_shows_error_no_worker(self, qapp, temp_dir):
+        with patch("musichouse.leaderboard_cache.LeaderboardCache") as mock_cache:
+            mock_cache.return_value = MagicMock()
+            tab = AITab()
+            tab._custom_artists_input.setPlainText("  , ; ")
+            with patch("musichouse.ui.ai_tab.SuggestWorker") as MockWorker:
+                tab._on_custom_suggest_clicked()
+            MockWorker.assert_not_called()
+            assert "Enter at least one artist" in tab._suggestions_display.toPlainText()
+
+    def test_valid_list_starts_worker_with_context_and_skips_cache(self, qapp, temp_dir):
+        with patch("musichouse.leaderboard_cache.LeaderboardCache") as mock_cache:
+            mock_cache.return_value = MagicMock()
+            tab = AITab()
+            tab._custom_artists_input.setPlainText("Blondie, Giorgio Moroder")
+            tab._custom_prompt_input.setText("dark 80s italo disco")
+
+            with patch("musichouse.ui.ai_tab.SuggestWorker") as MockWorker, \
+                 patch.object(tab, "_get_ai_client", return_value=MagicMock()):
+                tab._on_custom_suggest_clicked()
+            MockWorker.assert_called_once()
+            args, kwargs = MockWorker.call_args
+            assert args[0] == ["Blondie", "Giorgio Moroder"]
+            assert kwargs.get("extra_context") == "dark 80s italo disco"
+            MockWorker.return_value.start.assert_called_once()
+
+            # cache must NOT be written during a custom run
+            tab._suggestion_cache.save_similar_artists.assert_not_called()
+            tab._handle_seed_result("Blondie", [{"artist": "New Band", "reason": "r"}])
+            tab._suggestion_cache.save_similar_artists.assert_not_called()

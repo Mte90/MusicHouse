@@ -22,8 +22,19 @@ from musichouse.fingerprint import is_fpcalc_available
 from musichouse.leaderboard_cache import LeaderboardCache
 from musichouse.ui.delete_worker import DeleteWorker
 from musichouse.ui.fingerprint_worker import FingerprintWorker
+from musichouse.ui.worker_base import wire_worker
 
 logger = logging.get_logger(__name__)
+
+
+def _get_fp_available_mode():
+    """Get fingerprint mode text.
+    
+    Called at use site for lazy evaluation - callers import is_fpcalc_available
+    from musichouse.fingerprint and invoke it here.
+    """
+    fp_available = is_fpcalc_available()
+    return "Mode: Fingerprint (fpcalc detected)" if fp_available else "Mode: Metadata only (fpcalc not found)"
 
 class DuplicatesTab(QWidget):
     """Tab for finding and managing duplicate MP3 files."""
@@ -42,17 +53,26 @@ class DuplicatesTab(QWidget):
 
         # 1. Toolbar row
         toolbar = QHBoxLayout()
-        self._find_dup_btn = QPushButton("Find Duplicates")
+        self._find_dup_btn = QPushButton(self.tr("Find Duplicates"))
         self._find_dup_btn.clicked.connect(self._on_find_clicked)
         
         # Mode label
         fp_available = is_fpcalc_available()
-        mode_text = "Mode: Fingerprint (fpcalc detected)" if fp_available else "Mode: Metadata only (fpcalc not found)"
+        mode_text = self.tr("Mode: Fingerprint (fpcalc detected)") if fp_available else self.tr("Mode: Metadata only (fpcalc not found)")
         self._mode_label = QLabel(mode_text)
         
         toolbar.addWidget(self._find_dup_btn)
         toolbar.addWidget(self._mode_label)
         toolbar.addStretch()
+
+        # T40: persistent fingerprint coverage indicator - the user must see
+        # how much of the library is already fingerprinted without starting
+        # a run (fast COUNT query, safe on the GUI thread)
+        self._fp_count_label = QLabel("")
+        self._fp_count_label.setStyleSheet("color: gray;")
+        toolbar.addWidget(self._fp_count_label)
+        self._fp_total: int | None = None
+        self._refresh_fp_count()
         layout.addLayout(toolbar)
 
         # 2. Results table
@@ -85,9 +105,9 @@ class DuplicatesTab(QWidget):
         
         button_row = QHBoxLayout()
         button_row.addStretch()
-        self._stop_btn = QPushButton("Stop")
+        self._stop_btn = QPushButton(self.tr("Stop"))
         self._stop_btn.clicked.connect(self._on_stop_clicked)
-        self._cancel_btn = QPushButton("Cancel")
+        self._cancel_btn = QPushButton(self.tr("Cancel"))
         self._cancel_btn.clicked.connect(self._on_cancel_clicked)
         
         button_row.addWidget(self._stop_btn)
@@ -99,13 +119,28 @@ class DuplicatesTab(QWidget):
         layout.addLayout(progress_layout)
 
         # 4. Delete selected button
-        self._delete_btn = QPushButton("Delete Selected")
+        self._delete_btn = QPushButton(self.tr("Delete Selected"))
         self._delete_btn.setEnabled(False)
         self._delete_btn.clicked.connect(self._start_deletion)
         layout.addWidget(self._delete_btn)
 
+    def _refresh_fp_count(self, recompute_total: bool = True) -> None:
+        """Update the 'fingerprinted X of Y' indicator from the cache.
+
+        During a run this fires per completed file; the total is cached so
+        each tick is a single COUNT query.
+        """
+        try:
+            done = self._cache.count_fingerprints()
+            if recompute_total or self._fp_total is None:
+                self._fp_total = len(self._cache.get_all_scanned_paths())
+        except Exception:  # noqa: BLE001 - indicator only; never break the UI
+            self._fp_count_label.setText("")
+            return
+        self._fp_count_label.setText(f"Fingerprinted: {done} / {self._fp_total}")
+
     def _on_find_clicked(self):
-        if is_fpcalc_available():
+        if is_fpcalc_available():  # Lazy call to patchable function
             # Need to check if we actually need to fingerprint more files
             # For simplicity in this implementation, we start the worker. 
             # The worker itself checks for existing fingerprints.
@@ -115,32 +150,31 @@ class DuplicatesTab(QWidget):
 
     def _start_fingerprinting(self):
         self._worker = FingerprintWorker(self._cache)
-        self._worker.progress.connect(self._on_fingerprint_progress)
+        wire_worker(self._worker, on_progress=self._on_fingerprint_progress, on_error=self._on_fingerprint_error, extra={"fingerprint_finished": self._on_fingerprint_finished})
         self._worker.file_done.connect(self._on_fingerprint_file_done)
-        self._worker.fingerprint_finished.connect(self._on_fingerprint_finished)
-        self._worker.error.connect(self._on_fingerprint_error)
         
         self._set_ui_busy(True)
         self._progress_bar.setRange(0, 0)  # Indeterminate
         self._worker.start()
 
     def _on_fingerprint_progress(self, msg: str):
-        self._status_label.setText(msg)
+        self._status_label.setText(self.tr(msg))
 
     def _on_fingerprint_file_done(self, count: int):
-        # We don't know total yet, so keep indeterminate
-        pass
+        # Live indicator tick: one cheap COUNT per completed file
+        self._refresh_fp_count(recompute_total=False)
 
     def _on_fingerprint_finished(self, total: int):
-        self._status_label.setText(f"Fingerprinting complete. Found {total} new fingerprints.")
+        self._status_label.setText(self.tr("Fingerprinting complete. Found {0} new fingerprints.").format(total))
+        self._refresh_fp_count()
         self._find_duplicates()
 
     def _on_fingerprint_error(self, msg: str):
-        QMessageBox.critical(self, "Fingerprint Error", msg)
+        QMessageBox.critical(self, self.tr("Fingerprint Error"), msg)
         self._set_ui_busy(False)
 
     def _find_duplicates(self):
-        self._status_label.setText("Searching for duplicates...")
+        self._status_label.setText(self.tr("Searching for duplicates..."))
         self._progress_bar.setVisible(True)
         self._progress_bar.setRange(0, 0)
         
@@ -148,11 +182,11 @@ class DuplicatesTab(QWidget):
             # Use the helper to find duplicates based on cache
             groups = find_duplicates(self._cache)
             self._display_duplicates(groups)
-            self._status_label.setText(f"Found {len(groups)} groups of duplicates.")
+            self._status_label.setText(self.tr("Found {0} groups of duplicates.").format(len(groups)))
         except Exception as e:
             logger.exception("Error finding duplicates")
             QMessageBox.critical(self, "Error", f"Failed to find duplicates: {e}")
-            self._status_label.setText("Error finding duplicates.")
+            self._status_label.setText(self.tr("Error finding duplicates."))
         finally:
             self._progress_bar.setVisible(False)
             self._set_ui_busy(False)
@@ -226,16 +260,15 @@ class DuplicatesTab(QWidget):
             return
             
         reply = QMessageBox.question(
-            self, "Confirm Deletion", 
-            f"Delete {len(paths_to_delete)} files? This cannot be undone.",
+            self, self.tr("Confirm Deletion"), 
+            self.tr("Delete {0} files? This cannot be undone.").format(len(paths_to_delete)),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         
         if reply == QMessageBox.StandardButton.Yes:
             self._delete_worker = DeleteWorker(paths_to_delete)
+            wire_worker(self._delete_worker, on_progress=None, on_error=self._on_deletion_error, extra={"deletion_finished": self._on_deletion_finished})
             self._delete_worker.file_deleted.connect(self._on_file_deleted)
-            self._delete_worker.deletion_finished.connect(self._on_deletion_finished)
-            self._delete_worker.error.connect(self._on_deletion_error)
             
             self._set_ui_busy(True)
             self._progress_bar.setVisible(True)
@@ -247,14 +280,14 @@ class DuplicatesTab(QWidget):
             logger.error(f"Failed to delete {path}: {error}")
 
     def _on_deletion_finished(self, count: int):
-        QMessageBox.information(self, "Deletion Complete", f"Successfully deleted {count} files.")
+        QMessageBox.information(self, self.tr("Deletion Complete"), self.tr("Successfully deleted {0} files.").format(count))
         self._set_ui_busy(False)
         self._progress_bar.setVisible(False)
         # Refresh the view
         self._find_duplicates()
 
     def _on_deletion_error(self, msg: str):
-        QMessageBox.critical(self, "Deletion Error", msg)
+        QMessageBox.critical(self, self.tr("Deletion Error"), msg)
         self._set_ui_busy(False)
         self._progress_bar.setVisible(False)
 

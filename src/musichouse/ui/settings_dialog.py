@@ -9,10 +9,12 @@ from musichouse.config import (
     get_api_key,
     get_endpoint,
     get_exclude_dirs,
+    get_language,
     get_model,
     set_api_key,
     set_endpoint,
     set_exclude_dirs,
+    set_language,
     set_model,
 )
 
@@ -25,7 +27,7 @@ class SettingsDialog(QtWidgets.QDialog):
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         """Initialize the settings dialog."""
         super().__init__(parent)
-        self.setWindowTitle("Settings")
+        self.setWindowTitle(self.tr("Settings"))
         self.setModal(True)
         self.resize(600, 200)  # Reduced height - 3 fields don't need 300px
 
@@ -36,12 +38,25 @@ class SettingsDialog(QtWidgets.QDialog):
         """Set up the user interface."""
         layout = QtWidgets.QVBoxLayout(self)
 
+        # Language setting
+        language_layout = QtWidgets.QHBoxLayout()
+        language_label = QtWidgets.QLabel(self.tr("Language:"))
+        self.languageCombo = QtWidgets.QComboBox()
+        self.languageCombo.addItems([self.tr("System"), self.tr("English"), self.tr("Italiano")])
+        self.languageCombo.setItemData(0, "system")
+        self.languageCombo.setItemData(1, "en")
+        self.languageCombo.setItemData(2, "it")
+        self.languageCombo.setToolTip(self.tr("Language preference. Change takes effect on restart."))
+        language_layout.addWidget(language_label)
+        language_layout.addWidget(self.languageCombo)
+        layout.addLayout(language_layout)
+
         # API Endpoint with Test Connection button
         endpoint_layout = QtWidgets.QHBoxLayout()
-        endpoint_label = QtWidgets.QLabel("API Endpoint:")
+        endpoint_label = QtWidgets.QLabel(self.tr("API Endpoint:"))
         self.endpointLineEdit = QtWidgets.QLineEdit()
-        self.endpointLineEdit.setToolTip("The URL of the AI API endpoint (e.g., http://localhost:8080)")
-        self.testConnectionBtn = QtWidgets.QPushButton("Test")
+        self.endpointLineEdit.setToolTip(self.tr("The URL of the AI API endpoint (e.g., http://localhost:8080)"))
+        self.testConnectionBtn = QtWidgets.QPushButton(self.tr("Test"))
         self.testConnectionBtn.setFixedWidth(70)
         self.testConnectionBtn.clicked.connect(self._test_connection)
         endpoint_layout.addWidget(endpoint_label)
@@ -55,15 +70,15 @@ class SettingsDialog(QtWidgets.QDialog):
 
         # Model
         model_layout = QtWidgets.QHBoxLayout()
-        model_label = QtWidgets.QLabel("Model:")
+        model_label = QtWidgets.QLabel(self.tr("Model:"))
         self.modelLineEdit = QtWidgets.QLineEdit()
-        self.modelLineEdit.setToolTip("The AI model name to use for suggestions (e.g., gpt-4, llama2)")
+        self.modelLineEdit.setToolTip(self.tr("The AI model name to use for suggestions (e.g., gpt-4, llama2)"))
         model_layout.addWidget(model_label)
         model_layout.addWidget(self.modelLineEdit)
         
         # Exclude directories
         exclude_layout = QtWidgets.QVBoxLayout()
-        exclude_label = QtWidgets.QLabel("Exclude Directories (one per line):")
+        exclude_label = QtWidgets.QLabel(self.tr("Exclude Directories (one per line):"))
         self.excludeTextEdit = QtWidgets.QTextEdit()
         self.excludeTextEdit.setPlaceholderText(".git\nnode_modules\n.Trash\n__pycache__")
         self.excludeTextEdit.setMaximumHeight(80)
@@ -72,18 +87,18 @@ class SettingsDialog(QtWidgets.QDialog):
 
         # API Key
         api_key_layout = QtWidgets.QHBoxLayout()
-        api_key_label = QtWidgets.QLabel("API Key:")
+        api_key_label = QtWidgets.QLabel(self.tr("API Key:"))
         self.apiKeyLineEdit = QtWidgets.QLineEdit()
         self.apiKeyLineEdit.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
-        self.apiKeyLineEdit.setToolTip("Your API key for authentication (leave empty if not required)")
+        self.apiKeyLineEdit.setToolTip(self.tr("Your API key for authentication (leave empty if not required)"))
         api_key_layout.addWidget(api_key_label)
         api_key_layout.addWidget(self.apiKeyLineEdit)
 
         # Buttons
         buttons_layout = QtWidgets.QHBoxLayout()
         buttons_layout.addStretch()
-        self.saveButton = QtWidgets.QPushButton("Save")
-        self.cancelButton = QtWidgets.QPushButton("Cancel")
+        self.saveButton = QtWidgets.QPushButton(self.tr("Save"))
+        self.cancelButton = QtWidgets.QPushButton(self.tr("Cancel"))
         self.saveButton.clicked.connect(self._on_save_clicked)
         self.cancelButton.clicked.connect(self.reject)
         buttons_layout.addWidget(self.saveButton)
@@ -100,6 +115,12 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def load_settings(self) -> None:
         """Load settings from config and populate fields."""
+        # Language
+        lang = get_language()
+        idx = self.languageCombo.findData(lang)
+        if idx >= 0:
+            self.languageCombo.setCurrentIndex(idx)
+        
         self.endpointLineEdit.setText(get_endpoint())
         self.modelLineEdit.setText(get_model())
         self.apiKeyLineEdit.setText(get_api_key())
@@ -120,8 +141,8 @@ class SettingsDialog(QtWidgets.QDialog):
         if not endpoint:
             QtWidgets.QMessageBox.warning(
                 self,
-                "Validation Error",
-                "API Endpoint cannot be empty."
+                self.tr("Validation Error"),
+                self.tr("API Endpoint cannot be empty.")
             )
             return False
 
@@ -138,8 +159,8 @@ class SettingsDialog(QtWidgets.QDialog):
         if not url_pattern.match(endpoint):
             QtWidgets.QMessageBox.warning(
                 self,
-                "Validation Error",
-                "API Endpoint must be a valid URL (e.g., http://localhost:8080)"
+                self.tr("Validation Error"),
+                self.tr("API Endpoint must be a valid URL (e.g., http://localhost:8080)")
             )
             return False
 
@@ -147,8 +168,8 @@ class SettingsDialog(QtWidgets.QDialog):
         if not model:
             QtWidgets.QMessageBox.warning(
                 self,
-                "Validation Error",
-                "Model cannot be empty."
+                self.tr("Validation Error"),
+                self.tr("Model cannot be empty.")
             )
             return False
 
@@ -191,6 +212,11 @@ class SettingsDialog(QtWidgets.QDialog):
                 self.api_key = api_key
             
             def run(self):
+                # Check for empty API key before any network call
+                if not self.api_key:
+                    self.result.emit(False, "No API key set")
+                    return
+                
                 try:
                     client = AIClient(endpoint=self.endpoint, model=self.model, api_key=self.api_key)
                     client.get_artist_genres("Test")
@@ -215,6 +241,10 @@ class SettingsDialog(QtWidgets.QDialog):
             True if save successful, False otherwise.
         """
         try:
+            # Save language
+            lang = self.languageCombo.currentData()
+            set_language(lang)
+            
             endpoint = self.endpointLineEdit.text().strip()
             model = self.modelLineEdit.text().strip()
             api_key = self.apiKeyLineEdit.text()
@@ -234,7 +264,7 @@ class SettingsDialog(QtWidgets.QDialog):
         except Exception:  # noqa: BLE001
             QtWidgets.QMessageBox.critical(
                 self,
-                "Error",
-                "Failed to save settings."
+                self.tr("Error"),
+                self.tr("Failed to save settings.")
             )
             return False

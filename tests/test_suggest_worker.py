@@ -111,7 +111,7 @@ class TestSuggestWorkerBasic:
         mock_client = MagicMock()
         call_count = [0]
         
-        def mock_suggest(seed):
+        def mock_suggest(seed, genres=None, extra_context=None):
             call_count[0] += 1
             if call_count[0] == 1:
                 return [{"artist": "A", "reason": "R"}]

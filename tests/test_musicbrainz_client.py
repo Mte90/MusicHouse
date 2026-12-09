@@ -17,20 +17,27 @@ from musichouse.musicbrainz_client import (
     MusicBrainzNotFoundError,
 )
 
-
 # ============================================================================
 # Fixtures
 # ============================================================================
+# Note: mock_cache and musicbrainz_client fixtures now use the shared cache fixture
+# from conftest.py for consistency and automatic cleanup.
+
 @pytest.fixture
-def mock_cache(tmp_path):
-    """Create a LeaderboardCache with temporary database."""
-    db_path = tmp_path / "test_cache.db"
-    return LeaderboardCache(cache_path=db_path)
+def mock_cache(cache):
+    """Create a LeaderboardCache with temporary database.
+    
+    Uses the shared cache fixture from conftest.py.
+    """
+    return cache
 
 
 @pytest.fixture
 def musicbrainz_client(mock_cache):
-    """Create MusicBrainzClient with mocked cache."""
+    """Create MusicBrainzClient with mocked cache.
+    
+    Uses the shared cache fixture from conftest.py.
+    """
     return MusicBrainzClient(cache=mock_cache)
 
 
@@ -183,24 +190,18 @@ class Test503Retry:
 
     @patch('musichouse.musicbrainz_client.time.sleep')
     def test_503_retry_exhausted_raises_error(self, mock_sleep, musicbrainz_client, mock_cache):
-        """Test that 503 on both attempts raises MusicBrainzError."""
-        mock_503_first = urllib.error.HTTPError(
-            url="https://musicbrainz.org/ws/2/artist/test",
-            code=503,
-            msg="Service Unavailable",
-            hdrs={"Retry-After": "0.1"},
-            fp=None
-        )
-        mock_503_second = urllib.error.HTTPError(
-            url="https://musicbrainz.org/ws/2/artist/test",
-            code=503,
-            msg="Service Unavailable",
-            hdrs={"Retry-After": "0.1"},
-            fp=None
-        )
+        """Test that 503 on the initial call plus all 3 retries raises MusicBrainzError."""
+        def make_503():
+            return urllib.error.HTTPError(
+                url="https://musicbrainz.org/ws/2/artist/test",
+                code=503,
+                msg="Service Unavailable",
+                hdrs={"Retry-After": "0.1"},
+                fp=None
+            )
 
         with patch('musichouse.musicbrainz_client.urllib.request.urlopen') as mock_urlopen:
-            mock_urlopen.side_effect = [mock_503_first, mock_503_second]
+            mock_urlopen.side_effect = [make_503() for _ in range(4)]
 
             with pytest.raises(MusicBrainzError):
                 musicbrainz_client._search_artist("Test Artist")
@@ -371,3 +372,65 @@ class TestUrlEncoding:
 
         call_args = mock_request.call_args[0][0]
         assert "Artist%20%26%20Co" in call_args or "Artist&Co" in call_args
+
+class TestOverloadRetries:
+    """T44: 503 retries up to 3 times with backoff, then succeeds."""
+
+    class _OKResponse:
+        status = 200
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            import json
+            return json.dumps(self._payload).encode()
+
+        def close(self):
+            pass
+
+    def test_succeeds_after_two_overloads(self, tmp_path, monkeypatch):
+        import urllib.error
+        from unittest.mock import patch
+
+        from musichouse.musicbrainz_client import MusicBrainzClient
+
+        monkeypatch.setattr("musichouse.musicbrainz_client.time.sleep", lambda s: None)
+        cache = LeaderboardCache(tmp_path / "db.sqlite3")
+
+        def err_503():
+            return urllib.error.HTTPError("u", 503, "Service Temporarily Unavailable", {"Retry-After": "0"}, None)
+
+        responses = [err_503(), err_503(), self._OKResponse({"artists": []})]
+
+        with patch("musichouse.musicbrainz_client.urllib.request.urlopen", side_effect=responses):
+            client = MusicBrainzClient(cache)
+            result = client._make_request("https://example.org/ws/2/artist?query=x")
+        assert result == {"artists": []}
+        cache.close()
+
+    def test_raises_after_three_overloads(self, tmp_path, monkeypatch):
+        import urllib.error
+        from unittest.mock import patch
+
+        import pytest
+
+        from musichouse.musicbrainz_client import MusicBrainzClient, MusicBrainzError
+
+        monkeypatch.setattr("musichouse.musicbrainz_client.time.sleep", lambda s: None)
+        cache = LeaderboardCache(tmp_path / "db.sqlite3")
+
+        def always_503():
+            return urllib.error.HTTPError("u", 503, "Service Temporarily Unavailable", {"Retry-After": "0"}, None)
+
+        with patch("musichouse.musicbrainz_client.urllib.request.urlopen", side_effect=[always_503() for _ in range(4)]):
+            client = MusicBrainzClient(cache)
+            with pytest.raises(MusicBrainzError, match="503"):
+                client._make_request("https://example.org/ws/2/artist?query=x")
+        cache.close()

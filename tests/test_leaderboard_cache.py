@@ -4,20 +4,13 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from musichouse.leaderboard_cache import LeaderboardCache
-
 
 # ============================================================================
 # Fixtures
 # ============================================================================
-@pytest.fixture
-def cache(temp_db_file):
-    """Create LeaderboardCache instance with temporary database."""
-    cache = LeaderboardCache(temp_db_file)
-    yield cache
-    cache.close()
+# Note: cache fixture is defined in conftest.py for shared use
+# This file uses the shared cache fixture from conftest.py
 
 
 # ============================================================================
@@ -954,8 +947,13 @@ def test_set_artist_genres_overwrites(cache):
     assert result == ['jazz', 'blues']
 
 
-def test_set_artist_genres_updates_timestamp(cache):
-    """Test that set_artist_genres updates the last_updated timestamp."""
+def test_set_artist_genres_updates_timestamp(cache, monkeypatch):
+    """Test that set_artist_genres updates the last_updated timestamp.
+    
+    Uses monkeypatch to fake time.time instead of sleeping.
+    """
+    from datetime import datetime
+    
     # Set initial genres
     cache.set_artist_genres('Test Artist', ['rock'])
     
@@ -967,9 +965,10 @@ def test_set_artist_genres_updates_timestamp(cache):
     )
     initial_ts = cursor.fetchone()['last_updated']
     
-    # Wait a bit and update (wait 2 seconds to ensure timestamp changes)
-    import time
-    time.sleep(2)
+    # Monkeypatch time.time to return a later value
+    initial_time = datetime.now().timestamp()
+    monkeypatch.setattr('musichouse.leaderboard_cache.time.time', lambda: initial_time + 100)
+    
     cache.set_artist_genres('Test Artist', ['pop'])
     
     # Get new timestamp
@@ -1180,8 +1179,13 @@ def test_save_similar_artists_replaces_existing(cache):
     assert result == new_suggestions
 
 
-def test_save_similar_artists_with_timestamp(cache):
-    """Test that save_similar_artists updates timestamp."""
+def test_save_similar_artists_with_timestamp(cache, monkeypatch):
+    """Test that save_similar_artists updates timestamp.
+    
+    Uses monkeypatch to fake time.time instead of sleeping.
+    """
+    from datetime import datetime
+    
     cache.save_similar_artists("Artist", [{"artist": "A", "reason": "R"}])
     conn = cache._get_connection()
     cursor = conn.execute(
@@ -1189,14 +1193,18 @@ def test_save_similar_artists_with_timestamp(cache):
         ("Artist",)
     )
     initial_ts = cursor.fetchone()['last_updated']
-    import time
-    time.sleep(2)
+    
+    # Monkeypatch time.time to return a later value
+    initial_time = datetime.now().timestamp()
+    monkeypatch.setattr('musichouse.leaderboard_cache.time.time', lambda: initial_time + 100)
+    
     cache.save_similar_artists("Artist", [{"artist": "B", "reason": "R"}])
     cursor = conn.execute(
         "SELECT last_updated FROM similar_artists WHERE artist_name = ?",
         ("Artist",)
     )
     new_ts = cursor.fetchone()['last_updated']
+    
     assert new_ts > initial_ts
 
 

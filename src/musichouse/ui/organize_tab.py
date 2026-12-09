@@ -3,6 +3,7 @@ from typing import Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -21,6 +22,7 @@ from musichouse.ai_client import AIClient
 from musichouse.leaderboard_cache import LeaderboardCache
 from musichouse.ui.apply_worker import ApplyWorker
 from musichouse.ui.organize_worker import OrganizeWorker
+from musichouse.ui.worker_base import wire_worker
 
 logger = logging.get_logger(__name__)
 
@@ -45,7 +47,7 @@ class OrganizeTab(QWidget):
 
         # 1. Toolbar row
         toolbar = QHBoxLayout()
-        self._analyze_btn = QPushButton("Analyze")
+        self._analyze_btn = QPushButton(self.tr("Analyze"))
         self._analyze_btn.clicked.connect(self._start_analysis)
         
         self._info_label = QLabel(
@@ -107,9 +109,9 @@ class OrganizeTab(QWidget):
         
         button_row = QHBoxLayout()
         button_row.addStretch()
-        self._stop_btn = QPushButton("Stop")
+        self._stop_btn = QPushButton(self.tr("Stop"))
         self._stop_btn.clicked.connect(self._on_stop_clicked)
-        self._cancel_btn = QPushButton("Cancel")
+        self._cancel_btn = QPushButton(self.tr("Cancel"))
         self._cancel_btn.clicked.connect(self._on_cancel_clicked)
         
         button_row.addWidget(self._stop_btn)
@@ -120,26 +122,42 @@ class OrganizeTab(QWidget):
         progress_layout.addLayout(button_row)
         layout.addLayout(progress_layout)
 
-        # 5. Apply selected button
-        self._apply_btn = QPushButton("Apply Selected")
+        # 5. Export and Apply button row
+        button_row = QHBoxLayout()
+        button_row.addStretch()
+        
+        self._export_btn = QPushButton(self.tr("Export Plan..."))
+        self._export_btn.setEnabled(False)
+        self._export_btn.clicked.connect(self._on_export_clicked)
+        button_row.addWidget(self._export_btn)
+        
+        self._apply_btn = QPushButton(self.tr("Apply Selected"))
         self._apply_btn.setEnabled(False)
         self._apply_btn.clicked.connect(self._start_apply)
-        layout.addWidget(self._apply_btn)
+        button_row.addWidget(self._apply_btn)
+        
+        layout.addLayout(button_row)
 
     def _start_analysis(self):
         self._actions_data = []
         self._table.setRowCount(0)
         
         self._worker = OrganizeWorker(self._cache, self._ai_client, self._base_path)
-        self._worker.progress.connect(self._on_progress)
+        wire_worker(self._worker, on_progress=self._on_progress, on_error=self._on_error, extra={"analysis_finished": self._on_analysis_finished})
         self._worker.progress_percent.connect(self._on_progress_percent)
-        self._worker.analysis_finished.connect(self._on_analysis_finished)
-        self._worker.error.connect(self._on_error)
+        self._worker.genres_skipped.connect(self._on_genres_skipped)
         
         self._set_ui_busy(True)
         self._progress_bar.setVisible(True)
-        self._status_label.setText("Starting analysis...")
+        self._status_label.setText(self.tr("Starting analysis..."))
         self._worker.start()
+
+    def _on_genres_skipped(self, count: int):
+        # T44: surface MusicBrainz unavailability in the UI, not only in logs
+        self._genres_skipped_count = count
+        self._status_label.setText(
+            self.tr("MusicBrainz unavailable - genre lookup skipped for {0} artists.").arg(count)
+        )
 
     def _on_progress(self, msg: str):
         self._status_label.setText(msg)
@@ -152,9 +170,12 @@ class OrganizeTab(QWidget):
             self._progress_bar.setRange(0, 0)
 
     def _on_analysis_finished(self, result: dict):
+        skip_note = ""
+        if getattr(self, "_genres_skipped_count", 0):
+            skip_note = " " + self.tr("(genres skipped: MusicBrainz was unavailable)")
         self._set_ui_busy(False)
         self._progress_bar.setVisible(False)
-        self._status_label.setText("Analysis complete.")
+        self._status_label.setText(self.tr("Analysis complete.") + skip_note)
         
         if not result:
             return
@@ -221,8 +242,8 @@ class OrganizeTab(QWidget):
     def _on_error(self, msg: str):
         self._set_ui_busy(False)
         self._progress_bar.setVisible(False)
-        self._status_label.setText(f"Error: {msg}")
-        QMessageBox.critical(self, "Analysis Error", msg)
+        self._status_label.setText(self.tr("Error: {0}").format(msg))
+        QMessageBox.critical(self, self.tr("Analysis Error"), msg)
 
     def _on_stop_clicked(self):
         if self._worker:
@@ -234,6 +255,7 @@ class OrganizeTab(QWidget):
     def _on_checkbox_toggled(self, item):
         if item.column() == 0:
             self._update_apply_button()
+            self._update_export_button()
 
     def _update_apply_button(self):
         has_selected = any(
@@ -241,6 +263,56 @@ class OrganizeTab(QWidget):
             for r in range(self._table.rowCount())
         )
         self._apply_btn.setEnabled(has_selected)
+
+    def _update_export_button(self):
+        """Enable export button only when table has suggestions."""
+        has_suggestions = self._table.rowCount() > 0
+        self._export_btn.setEnabled(has_suggestions)
+
+    def _on_export_clicked(self):
+        """Handle Export Plan button click."""
+        if not self._actions_data:
+            return
+        
+        # Get current selection state
+        selected = [
+            self._table.item(r, 0).checkState() == Qt.CheckState.Checked
+            for r in range(self._table.rowCount())
+        ]
+        
+        # Show save dialog
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Organization Plan",
+            "",
+            "CSV files (*.csv);;HTML files (*.html)"
+        )
+        
+        if not file_path:
+            return  # User cancelled
+        
+        try:
+            from musichouse.organizer import plan_to_csv, plan_to_html
+            
+            if file_path.lower().endswith('.csv'):
+                content = plan_to_csv(self._actions_data, selected)
+            elif file_path.lower().endswith('.html'):
+                content = plan_to_html(self._actions_data, selected)
+            else:
+                # Default to CSV if no extension or unknown
+                content = plan_to_csv(self._actions_data, selected)
+                if not file_path.lower().endswith('.csv'):
+                    file_path += '.csv'
+            
+            with open(file_path, 'w', encoding='utf-8') as f:
+                f.write(content)
+                
+        except OSError as e:
+            QMessageBox.critical(
+                self,
+                "Export Failed",
+                f"Could not write to {file_path}: {e}"
+            )
 
     def _start_apply(self):
         selected_actions = []
@@ -257,16 +329,15 @@ class OrganizeTab(QWidget):
             return
             
         reply = QMessageBox.question(
-            self, "Confirm Application", 
-            f"Apply {len(selected_actions)} actions? This will move and rename files. Continue?",
+            self, self.tr("Confirm Application"), 
+            self.tr("Apply {0} actions? This will move and rename files. Continue?").format(len(selected_actions)),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         
         if reply == QMessageBox.StandardButton.Yes:
-            self._apply_worker = ApplyWorker(selected_actions)
+            self._apply_worker = ApplyWorker(selected_actions, self._base_path)
+            wire_worker(self._apply_worker, on_progress=None, on_error=self._on_apply_error, extra={"apply_finished": self._on_apply_finished})
             self._apply_worker.file_applied.connect(self._on_file_applied)
-            self._apply_worker.apply_finished.connect(self._on_apply_finished)
-            self._apply_worker.error.connect(self._on_apply_error)
             
             self._set_ui_busy(True)
             self._progress_bar.setVisible(True)
@@ -281,19 +352,27 @@ class OrganizeTab(QWidget):
         self._set_ui_busy(False)
         self._progress_bar.setVisible(False)
         self._status_label.setText(f"Applied {count} actions successfully.")
-        QMessageBox.information(self, "Apply Complete", f"Successfully applied {count} actions.")
+        QMessageBox.information(self, self.tr("Apply Complete"), self.tr("Successfully applied {0} actions.").format(count))
         # Re-analyze to update table and summary
         self._start_analysis()
 
     def _on_apply_error(self, msg: str):
         self._set_ui_busy(False)
         self._progress_bar.setVisible(False)
-        self._status_label.setText(f"Apply Error: {msg}")
-        QMessageBox.critical(self, "Apply Error", msg)
+        self._status_label.setText(self.tr("Apply Error: {0}").format(msg))
+        QMessageBox.critical(self, self.tr("Apply Error"), msg)
 
     def _set_ui_busy(self, busy: bool):
         self._analyze_btn.setEnabled(not busy)
         self._apply_btn.setEnabled(not busy and self._apply_btn.isEnabled())
+        self._export_btn.setEnabled(not busy and self._export_btn.isEnabled())
         if not busy:
             self._update_apply_button()
+            self._update_export_button()
+
+    def refresh_ai_client(self) -> None:
+        """Recreate AIClient with fresh config from settings."""
+        logger.info("Refreshing AIClient with updated settings")
+        self._ai_client = AIClient()
+        logger.info(f"New client configured: endpoint={self._ai_client.endpoint}, model={self._ai_client.model}")
 

@@ -94,23 +94,19 @@ class TestFingerprintWorker:
         info_records = [r for r in caplog.records if r.levelno == logging.INFO]
         info_messages = [r.message for r in info_records]
         
-        # Should have batch progress at 50 and final summary
+        # Should have batch progress at 50 and final summary (with skip count)
         assert any("Fingerprinted 50/60" in msg for msg in info_messages), \
             f"Expected batch progress at 50, got: {info_messages}"
         assert any("FingerprintWorker completed: 60 files fingerprinted" in msg for msg in info_messages), \
             f"Expected final summary, got: {info_messages}"
+        assert any("skipped (already fingerprinted)" in msg for msg in info_messages), \
+            f"Expected skip count in summary, got: {info_messages}"
         
-        # Check DEBUG level logs - per-file fingerprinted messages should be DEBUG
-        debug_records = [r for r in caplog.records if r.levelno == logging.DEBUG]
-        debug_messages = [r.message for r in debug_records]
-        
-        # Should have per-file fingerprinted messages at DEBUG
-        assert any("Fingerprinted:" in msg for msg in debug_messages), \
-            f"Expected per-file DEBUG logs, got debug: {debug_messages}"
-        
-        # Should have no per-file INFO logs (only batch and summary)
-        per_file_info = [msg for msg in info_messages if msg.startswith("Fingerprinted:")]
-        assert len(per_file_info) == 0, f"Per-file logs should be DEBUG, not INFO: {per_file_info}"
+        # T37 (user request): NO per-file log lines at any level
+        all_messages = [r.message for r in caplog.records
+                        if r.name == "musichouse.ui.fingerprint_worker"]
+        per_file = [msg for msg in all_messages if msg.startswith(("Fingerprinted:", "Skipping "))]
+        assert len(per_file) == 0, f"Per-file log lines must not exist: {per_file}"
         
         cache.close()
 
@@ -511,7 +507,145 @@ class TestFingerprintWorker:
         assert len(fingerprint_finished_args) == 1
         assert fingerprint_finished_args[0] == 0
         
-        # Verify progress was emitted for each file (but then skipped at line 67)
-        assert len(progress_args) == 3
+        # T40: skips are silent now - one resume summary, no per-file names
+        assert len(progress_args) == 1
+        assert "already fingerprinted" in progress_args[0]
         
+        cache.close()
+
+class TestResumeVisibility:
+    """T40: a restart must show what is already fingerprinted, and the
+    per-file status label must only name files actually being fingerprinted
+    (skip-announcing made restarts look like from-zero reruns)."""
+
+    def test_resume_message_and_no_skip_names(self, qtbot, tmp_path, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from musichouse.ui.fingerprint_worker import FingerprintWorker
+
+        cache = MagicMock()
+        a = tmp_path / "a.mp3"
+        b = tmp_path / "b.mp3"
+        a.write_bytes(b"x")
+        b.write_bytes(b"x")
+        cache.get_all_scanned_paths.return_value = [str(a), str(b)]
+        # T46: the done-set comes from one query; per-path get_fingerprint is gone
+        cache.get_fingerprinted_paths.return_value = {str(a)}  # a.mp3 already done
+        cache.get_fingerprint.side_effect = AssertionError("per-path lookup must not happen")
+
+        worker = FingerprintWorker(cache)
+        monkeypatch.setattr(
+            "musichouse.ui.fingerprint_worker.is_fpcalc_available", lambda: True
+        )
+        monkeypatch.setattr(
+            "musichouse.ui.fingerprint_worker.compute_fingerprint",
+            lambda p: (b"fp", 1.0),
+        )
+
+        messages = []
+        worker.progress.connect(messages.append)
+        worker.run()
+
+        assert any("Resuming: 1 of 2 files already fingerprinted" in m for m in messages)
+        # b.mp3 is the only file actually fingerprinted; a.mp3 must not be named
+        assert any(f"Fingerprinting: {b.name}" in m for m in messages)
+        assert not any(f"Fingerprinting: {a.name}" in m for m in messages)
+
+
+
+
+
+
+class TestMissingFilesAggregation:
+    """T41: files deleted after the scan are stale rows, not fingerprint
+    failures - one aggregated warning at completion, never per file."""
+
+    def test_missing_files_counted_not_warned(self, temp_dir, monkeypatch, caplog):
+        import logging
+
+        from musichouse.leaderboard_cache import LeaderboardCache
+        from musichouse.ui.fingerprint_worker import FingerprintWorker
+
+        cache = LeaderboardCache(temp_dir / "db.sqlite3")
+        existing = temp_dir / "real.mp3"
+        existing.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+        cache.update_scan_cache([
+            {"path": str(existing), "size": 100, "mtime": 1.0, "artist": "A", "title": "T"},
+            {"path": str(temp_dir / "gone1.mp3"), "size": 100, "mtime": 1.0, "artist": "A", "title": "T"},
+            {"path": str(temp_dir / "gone2.mp3"), "size": 100, "mtime": 1.0, "artist": "A", "title": "T"},
+        ])
+
+        monkeypatch.setattr("musichouse.ui.fingerprint_worker.is_fpcalc_available", lambda: True)
+
+        # real.mp3 must fail via the CAUGHT error type so the loop completes
+        from musichouse.fingerprint import FingerprintError
+
+        calls = []
+
+        def compute_spy(path):
+            calls.append(path)
+            raise FingerprintError("stub failure")
+
+        monkeypatch.setattr("musichouse.ui.fingerprint_worker.compute_fingerprint", compute_spy)
+
+        worker = FingerprintWorker(cache)
+        with caplog.at_level(logging.WARNING, logger="musichouse.ui.fingerprint_worker"):
+            worker.run()
+
+        missing_warnings = [r for r in caplog.records
+                            if r.levelno == logging.WARNING and "gone" in r.message]
+        assert missing_warnings == []
+        aggregated = [r for r in caplog.records
+                      if r.levelno == logging.WARNING and "no longer exist" in r.message]
+        assert len(aggregated) == 1
+        assert "2 scanned files" in aggregated[0].message
+        # compute was attempted ONLY for the existing file
+        assert calls == [str(existing)]
+        cache.close()
+
+
+class TestDecodeFailuresAggregated:
+    """T42: undecodable files produce one aggregated warning plus an
+    actionable list file (path :: reason), never a per-file wall."""
+
+    def test_failures_aggregated_and_listed(self, temp_dir, monkeypatch, caplog):
+        import logging
+
+        from musichouse.fingerprint import FingerprintError
+        from musichouse.leaderboard_cache import LeaderboardCache
+        from musichouse.ui.fingerprint_worker import FingerprintWorker
+
+        monkeypatch.setattr("musichouse.config.get_config_dir", lambda: temp_dir)
+        monkeypatch.setattr("musichouse.ui.fingerprint_worker.is_fpcalc_available", lambda: True)
+
+        cache = LeaderboardCache(temp_dir / "db.sqlite3")
+        for name in ("ok.mp3", "bad1.mp3", "bad2.mp3"):
+            (temp_dir / name).write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 50)
+            cache.update_scan_cache([
+                {"path": str(temp_dir / name), "size": 50, "mtime": 1.0, "artist": "A", "title": name},
+            ])
+
+        def compute(path):
+            if "bad" in path:
+                raise FingerprintError("fpcalc failed with exit code 3: invalid data")
+            return b"fp", 1.0
+
+        monkeypatch.setattr("musichouse.ui.fingerprint_worker.compute_fingerprint", compute)
+
+        worker = FingerprintWorker(cache)
+        with caplog.at_level(logging.WARNING, logger="musichouse.ui.fingerprint_worker"):
+            worker.run()
+
+        per_file = [r for r in caplog.records
+                    if r.levelno == logging.WARNING and "bad" in r.message and "failed to fingerprint" in r.message.lower()]
+        assert per_file == []
+        aggregated = [r for r in caplog.records if "invalid or corrupt audio" in r.message]
+        assert len(aggregated) == 1
+        assert "2 files" in aggregated[0].message
+        assert "fingerprint_failures.txt" in aggregated[0].message
+
+        listing = (temp_dir / "fingerprint_failures.txt").read_text()
+        assert "bad1.mp3 :: " in listing
+        assert "bad2.mp3 :: " in listing
+        assert "ok.mp3" not in listing
         cache.close()

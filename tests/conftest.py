@@ -1,6 +1,12 @@
 """Shared pytest fixtures and configuration for MusicHouse tests."""
 
 import os
+
+# Render every widget the suite creates offscreen: no windows flash on the
+# developer's desktop, deterministic, headless-friendly. setdefault so a
+# developer can still debug with real windows via QT_QPA_PLATFORM=xcb pytest.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 import sqlite3
 import tempfile
 from collections.abc import Generator
@@ -14,13 +20,29 @@ from PyQt6.QtWidgets import QApplication
 # Pytest Markers
 # ============================================================================
 def pytest_configure(config):
-    """Register custom pytest markers."""
+    """Register custom pytest markers and set hermetic config env pre-import.
+    
+    MUSICHOUSE_CONFIG_DIR must be set before any test imports to ensure
+    config/DB/journal isolation works from the start of test execution.
+    """
+    # Set env before any test imports (autouse fixture runs after imports)
+    if "MUSICHOUSE_CONFIG_DIR" not in os.environ:
+        import tempfile
+        config_dir = tempfile.mkdtemp()
+        os.environ["MUSICHOUSE_CONFIG_DIR"] = config_dir
+    
     config.addinivalue_line(
         "markers", "ui: mark test as UI test requiring Qt"
     )
     config.addinivalue_line(
         "markers", "fast: mark test as fast test (no real files)"
     )
+
+
+# ============================================================================
+# Hermetic config isolation (structural guarantee, not discipline)
+# ============================================================================
+# autouse fixture kept for Path yield; env already set in pytest_configure
 
 
 # ============================================================================
@@ -47,20 +69,6 @@ def qapp() -> Generator[QApplication, None, None]:
     yield app
     
     app.quit()
-
-
-@pytest.fixture(autouse=True)
-def _mock_keyring(monkeypatch):
-    """Prevent every test from hitting the real OS keyring.
-
-    Without this, tests on Linux trigger a GNOME Keyring/KWallet unlock prompt.
-    Tests that need to exercise keyring behavior can override these patches
-    locally with their own ``patch`` context.
-    """
-    import keyring
-    monkeypatch.setattr(keyring, "get_password", lambda *a, **k: None)
-    monkeypatch.setattr(keyring, "set_password", lambda *a, **k: None)
-    monkeypatch.setattr(keyring, "delete_password", lambda *a, **k: None)
 
 
 # ============================================================================
@@ -184,18 +192,74 @@ def mock_mp3_files(temp_dir) -> list[Path]:
 # ============================================================================
 # LeaderboardCache Fixtures
 # ============================================================================
-@pytest.fixture
-def leaderboard_cache(temp_db_file):
+@pytest.fixture(scope="function")
+def cache(tmp_path):
     """Create LeaderboardCache instance with temporary database.
+    
+    Function-scoped fixture that automatically closes the cache after the test.
+    Creates cache in tmp_path to ensure isolation per test.
+    
+    Returns:
+        LeaderboardCache: Cache instance ready for testing.
+    
+    Example:
+        def test_cache(cache):
+            cache.update_artists({"Artist A": 10})
+            assert len(cache.get_top_artists()) == 1
+            # cache.close() is called automatically in finally block
+    """
+    from musichouse.leaderboard_cache import LeaderboardCache
+    
+    db_path = tmp_path / "leaderboard.db"
+    cache = LeaderboardCache(cache_path=db_path)
+    
+    yield cache
+    
+    # Close connection in finally block (project rule: close every sqlite connection)
+    try:
+        cache.close()
+    except Exception as close_error:  # noqa: BLE001 - cleanup best effort
+        import logging
+
+        logging.getLogger(__name__).debug(f"cache fixture close failed: {close_error}")
+
+
+def reset_config_cache():
+    """Reset config cache to force re-read from disk.
+    
+    Nulls _config_cache and _cache_mtime in musichouse.config module.
+    Other tests can call this to ensure fresh config reads.
+    
+    Usage:
+        def test_something(reset_config_cache):
+            reset_config_cache()  # Force fresh config read
+            config.reload()  # Now reads from disk
+            ...
+    """
+    import musichouse.config
+    musichouse.config._config_cache = None
+    musichouse.config._cache_mtime = None
+
+
+@pytest.fixture(autouse=True)
+def reset_config_cache_fixture():
+    """Autouse fixture to reset config cache before each test.
+    
+    Ensures each test starts with clean config state.
+    """
+    reset_config_cache()
+
+
+@pytest.fixture
+def leaderboard_cache(cache):
+    """Legacy fixture wrapping the cache fixture for backward compatibility.
+    
+    Creates LeaderboardCache instance with temporary database.
     
     Returns:
         LeaderboardCache: Cache instance using temp file database.
     """
-    from musichouse.leaderboard_cache import LeaderboardCache
-    
-    cache = LeaderboardCache(temp_db_file)
     yield cache
-    cache.close()
 
 
 # ============================================================================
@@ -212,12 +276,18 @@ def main_window(qapp):
         def test_main_window(main_window):
             assert main_window.isVisible()
     """
+    # Hermetic isolation: patch get_last_directory to return tmp dir
+    # so UI tests never scan the real home directory (F3 fix).
+    import tempfile
+    from unittest.mock import patch
     from musichouse.ui.main_window import MainWindow
-    
-    window = MainWindow()
-    yield window
-    # Reset scan state so closeEvent takes the clean path instead of
-    # opening a modal "Scan in Progress" QMessageBox that blocks tests.
-    window._is_scanning = False
-    window._scan_worker = None
-    window.close()
+    # ruff: noqa: I001 (local imports in fixture are constrained by docstring position)
+
+    with patch('musichouse.config.get_last_directory', return_value=tempfile.mkdtemp()):
+        window = MainWindow()
+        yield window
+        # Reset scan state so closeEvent takes the clean path instead of
+        # opening a modal "Scan in Progress" QMessageBox that blocks tests.
+        window._is_scanning = False
+        window._scan_worker = None
+        window.close()

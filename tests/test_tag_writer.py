@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from musichouse.tag_writer import TagPreviewDialog, write_tags
+from musichouse.tag_writer import TagPreviewDialog, TagWriteError, write_tags
 
 # ============================================================================
 # write_tags() Tests
@@ -268,6 +268,116 @@ class TestTagPreviewDialog:
 
 
 # ============================================================================
+# write_tags() Undo Journal Tests
+# ============================================================================
+
+class TestWriteTagsUndoJournal:
+    """Tests for write_tags() undo journal integration."""
+
+    def test_write_tags_creates_undo_journal_on_change(self, temp_dir, tmp_path):
+        """Test that write_tags creates undo journal entry when tags change."""
+        import musichouse.undo
+        from musichouse.undo import list_entries
+        
+        # Monkeypatch journal path
+        journal_path = tmp_path / "journal.jsonl"
+        original_journal_path = musichouse.undo._default_journal_path
+        musichouse.undo._default_journal_path = lambda: journal_path
+        
+        try:
+            mp3_file = temp_dir / "test.mp3"
+            mp3_file.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+            
+            with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
+                mock_audiofile = MagicMock()
+                mock_tag = MagicMock()
+                mock_tag.artist = "Old Artist"
+                mock_tag.title = "Old Title"
+                mock_audiofile.tag = mock_tag
+                mock_load.return_value = mock_audiofile
+                
+                # Use force=True to bypass "tags already exist" check
+                result = write_tags(mp3_file, "New Artist", "New Title", force=True)
+                
+                assert result is True
+                
+                # Verify journal entry was created
+                entries = list_entries(journal_path=journal_path, path=str(mp3_file))
+                assert len(entries) == 1
+                assert entries[0]["old_artist"] == "Old Artist"
+                assert entries[0]["old_title"] == "Old Title"
+                assert entries[0]["new_artist"] == "New Artist"
+                assert entries[0]["new_title"] == "New Title"
+        finally:
+            musichouse.undo._default_journal_path = original_journal_path
+
+    def test_write_tags_skips_journal_when_no_change(self, temp_dir, tmp_path):
+        """Test that write_tags doesn't create journal when values unchanged."""
+        import musichouse.undo
+        from musichouse.undo import list_entries
+        
+        journal_path = tmp_path / "journal.jsonl"
+        original_journal_path = musichouse.undo._default_journal_path
+        musichouse.undo._default_journal_path = lambda: journal_path
+        
+        try:
+            mp3_file = temp_dir / "test.mp3"
+            mp3_file.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+            
+            with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
+                mock_audiofile = MagicMock()
+                mock_tag = MagicMock()
+                mock_tag.artist = "Same Artist"
+                mock_tag.title = "Same Title"
+                mock_audiofile.tag = mock_tag
+                mock_load.return_value = mock_audiofile
+                
+                # Write same values
+                result = write_tags(mp3_file, "Same Artist", "Same Title")
+                
+                assert result is True
+                
+                # No journal entry since values didn't change
+                entries = list_entries(journal_path=journal_path, path=str(mp3_file))
+                assert len(entries) == 0
+        finally:
+            musichouse.undo._default_journal_path = original_journal_path
+
+    def test_write_tags_empty_old_tags_creates_journal(self, temp_dir, tmp_path):
+        """Test that write_tags creates journal when old tags are empty."""
+        import musichouse.undo
+        from musichouse.undo import list_entries
+        
+        journal_path = tmp_path / "journal.jsonl"
+        original_journal_path = musichouse.undo._default_journal_path
+        musichouse.undo._default_journal_path = lambda: journal_path
+        
+        try:
+            mp3_file = temp_dir / "test.mp3"
+            mp3_file.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+            
+            with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
+                mock_audiofile = MagicMock()
+                mock_tag = MagicMock()
+                mock_tag.artist = ""  # Empty old tags
+                mock_tag.title = ""
+                mock_audiofile.tag = mock_tag
+                mock_load.return_value = mock_audiofile
+                
+                result = write_tags(mp3_file, "New Artist", "New Title")
+                
+                assert result is True
+                
+                entries = list_entries(journal_path=journal_path, path=str(mp3_file))
+                assert len(entries) == 1
+                assert entries[0]["old_artist"] == ""
+                assert entries[0]["old_title"] == ""
+                assert entries[0]["new_artist"] == "New Artist"
+        finally:
+            musichouse.undo._default_journal_path = original_journal_path
+
+
+# ============================================================================
 # Edge Case Tests
 # ============================================================================
 
@@ -393,204 +503,173 @@ class TestWriteTagsEdgeCases:
 # _clean_invalid_date_frames Tests
 # ============================================================================
 
+# ============================================================================
+# _clean_invalid_date_frames Tests (Real eyed3 objects - no mocks)
+# ============================================================================
+
 class TestCleanInvalidDateFrames:
-    """Tests for _clean_invalid_date_frames() helper function."""
+    """Tests for _clean_invalid_date_frames() helper function using real eyed3 objects."""
 
-    def test_clean_removes_zero_date_frames(self, temp_dir):
-        """Test that date frames with text "0" are removed."""
-        mp3_file = temp_dir / "Test.mp3"
-        mp3_file.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+    def test_clean_removes_zero_date_frames_real_eyed3(self, temp_dir):
+        """Test that date frames with text "0" are removed using real eyed3 Tag."""
+        from eyed3 import id3
+        from eyed3.id3.frames import FrameSet, TextFrame
+        
+        # Create a real Tag with TDRC frame set to "0"
+        tag = id3.Tag()
+        tag.frame_set = FrameSet()
+        
+        # Create a TDRC frame with invalid value "0"
+        tdrc_frame = TextFrame(b'TDRC')
+        tdrc_frame.text = "0"
+        tag.frame_set[b'TDRC'] = tdrc_frame
+        
+        # Verify frame exists before cleaning
+        assert b'TDRC' in tag.frame_set
+        
+        # Call the cleaning function
+        from musichouse.tag_writer import _clean_invalid_date_frames
+        _clean_invalid_date_frames(tag)
+        
+        # Verify the invalid frame was removed
+        assert b'TDRC' not in tag.frame_set
 
-        # Create mock frame with invalid date "0"
-        mock_invalid_frame = MagicMock()
-        mock_invalid_frame.text = "0"
+    def test_clean_preserves_valid_date_frames_real_eyed3(self, temp_dir):
+        """Test that valid date frames are preserved using real eyed3 Tag."""
+        from eyed3 import id3
+        from eyed3.id3.frames import FrameSet, TextFrame
         
-        # Mock frame set - getAllFrames takes frame_id as argument
-        mock_frame_set = MagicMock()
-        mock_frame_set.getAllFrames.side_effect = lambda fid: [mock_invalid_frame] if fid == 'TDRC' else []
+        # Create a real Tag with TDRC frame set to valid date
+        tag = id3.Tag()
+        tag.frame_set = FrameSet()
         
-        mock_tag = MagicMock()
-        mock_tag.artist = ""  # Empty so write proceeds
-        mock_tag.title = ""   # Empty so write proceeds
-        mock_tag.frame_set = mock_frame_set
+        # Create a TDRC frame with valid value
+        tdrc_frame = TextFrame(b'TDRC')
+        tdrc_frame.text = "2023-01-15"
+        tag.frame_set[b'TDRC'] = tdrc_frame
         
-        with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
-            mock_audiofile = MagicMock()
-            mock_audiofile.tag = mock_tag
-            mock_load.return_value = mock_audiofile
-            
-            with patch('eyed3.id3.frames') as mock_frames:
-                mock_frames.DATE_FIDS = {'TDRC'}
-                mock_frames.DEPRECATED_DATE_FIDS = set()
-                
-                result = write_tags(mp3_file, "Artist", "Title")
-                
-                assert result is True
-                # Verify the invalid frame was removed
-                mock_tag.frame_set.pop.assert_called_with('TDRC', None)
+        # Call the cleaning function
+        from musichouse.tag_writer import _clean_invalid_date_frames
+        _clean_invalid_date_frames(tag)
+        
+        # Verify the valid frame was preserved
+        assert b'TDRC' in tag.frame_set
+        assert tag.frame_set[b'TDRC'][0].text == "2023-01-15"
 
-    def test_clean_preserves_valid_date_frames(self, temp_dir):
-        """Test that valid date frames are preserved."""
-        mp3_file = temp_dir / "Test.mp3"
-        mp3_file.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+    def test_clean_removes_deprecated_zero_date_frames_real_eyed3(self, temp_dir):
+        """Test that deprecated date frames (TYER) with "0" are removed."""
+        from eyed3 import id3
+        from eyed3.id3.frames import FrameSet, TextFrame
+        
+        # Create a real Tag with TYER frame set to "0"
+        tag = id3.Tag()
+        tag.frame_set = FrameSet()
+        
+        # Create a TYER frame with invalid value "0"
+        tyer_frame = TextFrame(b'TYER')
+        tyer_frame.text = "0"
+        tag.frame_set[b'TYER'] = tyer_frame
+        
+        # Verify frame exists before cleaning
+        assert b'TYER' in tag.frame_set
+        
+        # Call the cleaning function
+        from musichouse.tag_writer import _clean_invalid_date_frames
+        _clean_invalid_date_frames(tag)
+        
+        # Verify the invalid frame was removed
+        assert b'TYER' not in tag.frame_set
 
-        # Mock frame with valid date
-        mock_valid_frame = MagicMock()
-        mock_valid_frame.text = "2023-01-15"
-        
-        mock_frame_set = MagicMock()
-        mock_frame_set.getAllFrames.side_effect = lambda fid: [mock_valid_frame] if fid == 'TDRC' else []
-        
-        mock_tag = MagicMock()
-        mock_tag.frame_set = mock_frame_set
-        
-        with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
-            mock_audiofile = MagicMock()
-            mock_audiofile.tag = mock_tag
-            mock_load.return_value = mock_audiofile
-            
-            with patch('eyed3.id3.frames') as mock_frames:
-                mock_frames.DATE_FIDS = {'TDRC'}
-                mock_frames.DEPRECATED_DATE_FIDS = set()
-                
-                result = write_tags(mp3_file, "Artist", "Title")
-                
-                assert result is True
-                # Verify no frames were removed
-                mock_tag.frame_set.pop.assert_not_called()
-
-    def test_clean_removes_multiple_invalid_date_frames(self, temp_dir):
+    def test_clean_removes_multiple_invalid_date_frames_real_eyed3(self, temp_dir):
         """Test that all invalid date frames are removed."""
-        mp3_file = temp_dir / "Test.mp3"
-        mp3_file.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+        from eyed3 import id3
+        from eyed3.id3.frames import FrameSet, TextFrame
+        
+        # Create a real Tag with multiple invalid date frames
+        tag = id3.Tag()
+        tag.frame_set = FrameSet()
+        
+        # TDRC with "0"
+        tdrc_frame = TextFrame(b'TDRC')
+        tdrc_frame.text = "0"
+        tag.frame_set[b'TDRC'] = tdrc_frame
+        
+        # TDAT with whitespace only
+        tdat_frame = TextFrame(b'TDAT')
+        tdat_frame.text = "   "
+        tag.frame_set[b'TDAT'] = tdat_frame
+        
+        # Verify frames exist before cleaning
+        assert b'TDRC' in tag.frame_set
+        assert b'TDAT' in tag.frame_set
+        
+        # Call the cleaning function
+        from musichouse.tag_writer import _clean_invalid_date_frames
+        _clean_invalid_date_frames(tag)
+        
+        # Verify all invalid frames were removed
+        assert b'TDRC' not in tag.frame_set
+        assert b'TDAT' not in tag.frame_set
 
-        # Mock multiple invalid frames for different date frame IDs
-        mock_frame_tdrc = MagicMock()
-        mock_frame_tdrc.text = "0"
-        mock_frame_tdat = MagicMock()
-        mock_frame_tdat.text = "   "  # whitespace only - gets stripped to empty
+    def test_clean_preserves_valid_deprecated_date_frames(self, temp_dir):
+        """Test that valid deprecated date frames (TYER) are preserved."""
+        from eyed3 import id3
+        from eyed3.id3.frames import FrameSet, TextFrame
         
-        mock_frame_set = MagicMock()
-        def get_frames_side_effect(fid):
-            if fid == 'TDRC':
-                return [mock_frame_tdrc]
-            elif fid == 'TDAT':
-                return [mock_frame_tdat]
-            return []
-        mock_frame_set.getAllFrames.side_effect = get_frames_side_effect
+        # Create a real Tag with TYER frame set to valid year
+        tag = id3.Tag()
+        tag.frame_set = FrameSet()
         
-        mock_tag = MagicMock()
-        mock_tag.artist = ""  # Empty so write proceeds
-        mock_tag.title = ""   # Empty so write proceeds
-        mock_tag.frame_set = mock_frame_set
+        # Create a TYER frame with valid value
+        tyer_frame = TextFrame(b'TYER')
+        tyer_frame.text = "2023"
+        tag.frame_set[b'TYER'] = tyer_frame
         
-        with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
-            mock_audiofile = MagicMock()
-            mock_audiofile.tag = mock_tag
-            mock_load.return_value = mock_audiofile
-            
-            with patch('eyed3.id3.frames') as mock_frames:
-                mock_frames.DATE_FIDS = {'TDRC'}
-                mock_frames.DEPRECATED_DATE_FIDS = {'TDAT'}
-                
-                result = write_tags(mp3_file, "Artist", "Title")
-                
-                assert result is True
-                # Verify all invalid frames were removed (2 frames: "0" and whitespace)
-                assert mock_tag.frame_set.pop.call_count == 2
+        # Call the cleaning function
+        from musichouse.tag_writer import _clean_invalid_date_frames
+        _clean_invalid_date_frames(tag)
+        
+        # Verify the valid frame was preserved
+        assert b'TYER' in tag.frame_set
+        assert tag.frame_set[b'TYER'][0].text == "2023"
 
-    def test_clean_handles_blank_date_frames(self, temp_dir):
-        """Test that whitespace-only date frames are removed."""
-        mp3_file = temp_dir / "Test.mp3"
-        mp3_file.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+    def test_write_tags_roundtrip_removes_zero_date_real_eyed3(self, temp_dir):
+        """Full round-trip test: write_tags() succeeds with real eyed3 Tag (no TypeError)."""
 
-        # Mock frame with whitespace-only text (empty strings are skipped by the code)
-        mock_whitespace_frame = MagicMock()
-        mock_whitespace_frame.text = "   "  # whitespace that strips to empty
+        import eyed3
         
-        mock_frame_set = MagicMock()
-        mock_frame_set.getAllFrames.side_effect = lambda fid: [mock_whitespace_frame] if fid == 'TDRC' else []
+        # Create a real MP3 file using eyed3
+        mp3_file = temp_dir / "test_zero_date.mp3"
         
-        mock_tag = MagicMock()
-        mock_tag.artist = ""  # Empty so write proceeds
-        mock_tag.title = ""   # Empty so write proceeds
-        mock_tag.frame_set = mock_frame_set
+        # Create a minimal MP3 file with ID3 tag
+        mp3_file.write_bytes(
+            b"ID3\x03\x00\x00\x00\x00\x00\x00" + b"\x00" * 100
+        )
         
-        with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
-            mock_audiofile = MagicMock()
-            mock_audiofile.tag = mock_tag
-            mock_load.return_value = mock_audiofile
-            
-            with patch('eyed3.id3.frames') as mock_frames:
-                mock_frames.DATE_FIDS = {'TDRC'}
-                mock_frames.DEPRECATED_DATE_FIDS = set()
-                
-                result = write_tags(mp3_file, "Artist", "Title")
-                
-                assert result is True
-                mock_tag.frame_set.pop.assert_called_with('TDRC', None)
-
-    def test_clean_handles_frames_without_text_attr(self, temp_dir):
-        """Test that frames without text attribute are handled gracefully."""
-        mp3_file = temp_dir / "Test.mp3"
-        mp3_file.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
-
-        # Mock frame without text attribute
-        mock_no_text_frame = MagicMock()
-        del mock_no_text_frame.text  # Remove text attribute
+        # Load with eyed3
+        audiofile = eyed3.load(str(mp3_file))
+        if audiofile.tag is None:
+            audiofile.initTag()
         
-        mock_frame_set = MagicMock()
-        mock_frame_set.getAllFrames.side_effect = lambda fid: [mock_no_text_frame] if fid == 'TDRC' else []
+        # Set TDRC frame to invalid "0" value using TextFrame (simulating corrupted data)
+        # Note: DateFrame validates dates, so we use TextFrame to simulate the bad data
+        from eyed3.id3.frames import TextFrame
+        tdrc_frame = TextFrame(b'TDRC')
+        tdrc_frame.text = "0"
+        audiofile.tag.frame_set[b'TDRC'] = tdrc_frame
         
-        mock_tag = MagicMock()
-        mock_tag.frame_set = mock_frame_set
+        # Verify the frame exists
+        assert b'TDRC' in audiofile.tag.frame_set
+        assert audiofile.tag.frame_set[b'TDRC'][0].text == "0"
         
-        with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
-            mock_audiofile = MagicMock()
-            mock_audiofile.tag = mock_tag
-            mock_load.return_value = mock_audiofile
-            
-            with patch('eyed3.id3.frames') as mock_frames:
-                mock_frames.DATE_FIDS = {'TDRC'}
-                mock_frames.DEPRECATED_DATE_FIDS = set()
-                
-                result = write_tags(mp3_file, "Artist", "Title")
-                
-                assert result is True
-                # Frame without text should not be removed
-                mock_tag.frame_set.pop.assert_not_called()
-
-    def test_clean_frame_with_none_text(self, temp_dir):
-        """Test that frames where text attribute exists but is None are handled."""
-        mp3_file = temp_dir / "Test.mp3"
-        mp3_file.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
-
-        # Mock frame where text is None (falsy but attribute exists)
-        mock_none_text_frame = MagicMock()
-        mock_none_text_frame.text = None
+        # Now test write_tags - it should succeed without TypeError
+        from musichouse.tag_writer import write_tags
         
-        mock_frame_set = MagicMock()
-        mock_frame_set.getAllFrames.side_effect = lambda fid: [mock_none_text_frame] if fid == 'TDRC' else []
+        # This should succeed (no TagWriteError from TypeError) and clean the invalid date
+        result = write_tags(mp3_file, "Test Artist", "Test Title")
         
-        mock_tag = MagicMock()
-        mock_tag.artist = ""  # Empty so write proceeds
-        mock_tag.title = ""   # Empty so write proceeds
-        mock_tag.frame_set = mock_frame_set
-        
-        with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
-            mock_audiofile = MagicMock()
-            mock_audiofile.tag = mock_tag
-            mock_load.return_value = mock_audiofile
-            
-            with patch('eyed3.id3.frames') as mock_frames:
-                mock_frames.DATE_FIDS = {'TDRC'}
-                mock_frames.DEPRECATED_DATE_FIDS = set()
-                
-                result = write_tags(mp3_file, "Artist", "Title")
-                
-                assert result is True
-                # Frame with None text should not be removed (falsy check)
-                mock_tag.frame_set.pop.assert_not_called()
+        assert result is True
+        # The key is that write_tags succeeded without TypeError from getAllFrames()
 
 
 # ============================================================================
@@ -734,3 +813,127 @@ class TestWriteTagsErrorPaths:
             assert result is True
             # Warning should be logged
             assert any("Failed to remove backup" in str(record.message) for record in caplog.records)
+
+    def test_write_tags_existing_tags_skipped(self, temp_dir, caplog):
+        """Test write_tags() skips file when tags already exist (force=False)."""
+        mp3_file = temp_dir / "Existing Tags.mp3"
+        mp3_file.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+
+        with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
+            mock_audiofile = MagicMock()
+            mock_tag = MagicMock()
+            mock_tag.artist = "Existing Artist"  # Tags already exist
+            mock_tag.title = "Existing Title"
+            mock_audiofile.tag = mock_tag
+            mock_load.return_value = mock_audiofile
+
+            result = write_tags(mp3_file, "New Artist", "New Title", force=False)
+
+            assert result is True  # Returns True (nothing to do)
+            mock_audiofile.tag.save.assert_not_called()  # Tags not modified
+            assert any("Tags already exist" in str(record.message) for record in caplog.records)
+
+    def test_write_tags_backup_restore_fails(self, temp_dir, caplog):
+        """Test write_tags() when backup restore fails (lines 243-247)."""
+        mp3_file = temp_dir / "Error File.mp3"
+        mp3_file.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+
+        with patch('musichouse.tag_writer.load_mp3_safely') as mock_load, \
+             patch('musichouse.tag_writer.shutil.copy2') as mock_copy, \
+             patch('pathlib.Path.exists') as mock_exists:
+            mock_copy.side_effect = PermissionError("Can't restore")
+            mock_exists.return_value = True  # Backup exists
+            
+            mock_audiofile = MagicMock()
+            mock_audiofile.tag = MagicMock()
+            mock_audiofile.tag.artist = ""
+            mock_audiofile.tag.title = ""
+            mock_load.return_value = mock_audiofile
+            # Make tag.save() raise an exception to trigger backup restore
+            mock_audiofile.tag.save.side_effect = Exception("Write failed")
+            
+            with pytest.raises(TagWriteError, match="Failed to write tags"):
+                write_tags(mp3_file, "Artist", "Title")
+            
+            # Verify backup restore was attempted (at least once after the error)
+            assert mock_copy.call_count >= 1
+            # Error should be logged
+            assert any("Failed to restore from backup" in str(record.message) for record in caplog.records)
+
+    def test_write_tags_tagwriteerror_wrapping(self, temp_dir, caplog):
+        """Test write_tags() wraps generic exceptions in TagWriteError with file path (lines 243-247)."""
+        mp3_file = temp_dir / "Error.mp3"
+        mp3_file.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 100)
+
+        with patch('musichouse.tag_writer.load_mp3_safely') as mock_load:
+            mock_audiofile = MagicMock()
+            mock_audiofile.tag = MagicMock()
+            mock_audiofile.tag.artist = ""
+            mock_audiofile.tag.title = ""
+            mock_load.return_value = mock_audiofile
+            # Make tag.save() raise a generic exception
+            mock_audiofile.tag.save.side_effect = Exception("Unexpected error")
+            
+            # Should raise TagWriteError with file path in message
+            with pytest.raises(TagWriteError) as exc_info:
+                write_tags(mp3_file, "Artist", "Title")
+            
+            # Verify the error message contains the file path
+            assert str(mp3_file) in str(exc_info.value)
+            assert "Failed to write tags" in str(exc_info.value)
+
+    def test_clean_invalid_date_frames_removes_zero_date(self):
+        """Test _clean_invalid_date_frames removes date frames with value '0'."""
+        from unittest.mock import MagicMock, patch
+
+        from musichouse.tag_writer import _clean_invalid_date_frames
+        
+        # Create a mock tag with invalid date frame
+        mock_tag = MagicMock()
+        mock_frame = MagicMock()
+        mock_frame.text = "0"
+        
+        # Mock frame_set to behave like a dict with TDRC key
+        mock_tag.frame_set = {'TDRC': [mock_frame], 'TYER': []}
+        
+        # The function imports DATE_FIDS inside, so we need to patch it there
+        with patch('eyed3.id3.frames.DATE_FIDS', ['TDRC', 'TYER']), \
+             patch('eyed3.id3.frames.DEPRECATED_DATE_FIDS', []):
+            # Call the function
+            _clean_invalid_date_frames(mock_tag)
+        
+        # Verify the invalid frame was removed (TDRC should be popped)
+        assert 'TDRC' not in mock_tag.frame_set
+
+
+class TestID3v22Upgrade:
+    """T36: eyed3 cannot write ID3 v2.2; write_tags must upgrade to v2.3.
+
+    The fixture is hand-crafted (eyed3 cannot generate v2.2): 3-char frame
+    IDs (TT2/TP1), 3-byte plain sizes, synchsafe tag size in the header.
+    """
+
+    def _make_v22_file(self, path):
+        def frame(fid, text):
+            content = b"\x00" + text.encode("latin-1")
+            return fid.encode("ascii") + len(content).to_bytes(3, "big") + content
+
+        frames = frame("TT2", "Old Title") + frame("TP1", "Old Artist")
+        size = len(frames)
+        synchsafe = bytes([(size >> 21) & 0x7F, (size >> 14) & 0x7F, (size >> 7) & 0x7F, size & 0x7F])
+        path.write_bytes(b"ID3\x02\x00\x00" + synchsafe + frames + b"\x00" * 100)
+
+    def test_write_tags_upgrades_v22_to_v23(self, tmp_path):
+        import eyed3
+
+        from musichouse.tag_writer import write_tags
+
+        mp3 = tmp_path / "legacy.mp3"
+        self._make_v22_file(mp3)
+
+        assert write_tags(mp3, "New Artist", "New Title", force=True) is True
+
+        reloaded = eyed3.load(mp3)
+        assert reloaded.tag.artist == "New Artist"
+        assert reloaded.tag.title == "New Title"
+        assert reloaded.tag.version == eyed3.id3.ID3_V2_3

@@ -33,25 +33,28 @@ def _clean_invalid_date_frames(tag) -> None:
     Args:
         tag: eyed3 id3.Tag instance to clean.
     """
-    from eyed3.id3 import frames as id3_frames
+    from eyed3.id3.frames import DATE_FIDS, DEPRECATED_DATE_FIDS
     
     # All date frame IDs (current and deprecated)
-    date_frame_ids = set(id3_frames.DATE_FIDS) | set(id3_frames.DEPRECATED_DATE_FIDS)
+    date_frame_ids = set(DATE_FIDS) | set(DEPRECATED_DATE_FIDS)
     
     # Find and remove invalid date frames
+    # FrameSet is dict-like: frame_id -> list of frames
+    # getAllFrames() takes no arguments - just returns all frames
     frames_to_remove = []
     for frame_id in date_frame_ids:
-        # Get all frames with this ID
-        for frame in tag.frame_set.getAllFrames(frame_id):
-            # Check if the frame's text/date value is invalid (e.g., "0")
-            if hasattr(frame, 'text') and frame.text:
-                text_value = str(frame.text)
-                # Invalid values: "0", empty after strip, or obviously malformed
-                if text_value.strip() == "0" or not text_value.strip():
-                    frames_to_remove.append((frame_id, frame))
+        # Get frames for this ID by iterating the dict-like FrameSet
+        if frame_id in tag.frame_set:
+            for frame in tag.frame_set[frame_id]:
+                # Check if the frame's text/date value is invalid (e.g., "0")
+                if hasattr(frame, 'text') and frame.text:
+                    text_value = str(frame.text)
+                    # Invalid values: "0", empty after strip, or obviously malformed
+                    if text_value.strip() == "0" or not text_value.strip():
+                        frames_to_remove.append(frame_id)
     
-    # Remove the invalid frames
-    for frame_id, frame in frames_to_remove:
+    # Remove the invalid frames (pop each frame_id once)
+    for frame_id in frames_to_remove:
         tag.frame_set.pop(frame_id, None)
 
 
@@ -157,7 +160,8 @@ def write_tags(
     """Write ID3 tags to an MP3 file with crash recovery support.
 
     Before saving, creates a backup (.bak). If save fails, restores from backup.
-    Deletes backup on success.
+    Deletes backup on success. Records undo journal entry BEFORE writing tags
+    so a crash leaves a recoverable record.
 
     Args:
         file_path: Path to the MP3 file.
@@ -176,6 +180,9 @@ def write_tags(
         ReadOnlyFileError: If file is read-only.
         TagWriteError: If tag writing fails for other reasons.
     """
+    # T23: Import here to avoid PyQt6 on CLI path
+    from musichouse.undo import record_undo
+
     # T41: Check file exists before loading
     if not file_path.exists():
         logger.error(f"File no longer exists: {file_path}")
@@ -196,8 +203,12 @@ def write_tags(
         if audiofile.tag is None:
             audiofile.initTag()
 
+        # T23: Capture old values BEFORE writing (for undo journal)
+        old_artist = audiofile.tag.artist or ""
+        old_title = audiofile.tag.title or ""
+
         # Check if tags already exist
-        if not force and audiofile.tag.artist and audiofile.tag.title:
+        if not force and old_artist and old_title:
             logger.warning(f"Tags already exist for {file_path.name} (skipping)")
             return True  # Backup will be cleaned up on success
 
@@ -209,6 +220,19 @@ def write_tags(
 
         # T2: Clean invalid date frames (e.g., "0" that causes "Invalid date: 0" spam)
         _clean_invalid_date_frames(audiofile.tag)
+
+        # T36: eyed3 cannot WRITE ID3 v2.2 (raises NotImplementedError) —
+        # legacy 90s rips carry it; upgrade in-memory to v2.3 before saving.
+        import eyed3
+
+        if audiofile.tag.version == eyed3.id3.ID3_V2_2:
+            audiofile.tag.version = eyed3.id3.ID3_V2_3
+            logger.info(f"Upgraded ID3 tag from v2.2 to v2.3 for {file_path.name}")
+
+        # T23: Journal BEFORE write — crash between journal and write leaves recoverable record
+        # On journal failure: log warning and proceed (tag write must not fail because undo failed)
+        if old_artist != artist or old_title != title:
+            record_undo(str(file_path), old_artist, old_title, artist, title)
 
         # T42/T43: Save with specific error handling
         try:

@@ -5,8 +5,10 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
+    QGroupBox,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QTextEdit,
     QVBoxLayout,
@@ -18,8 +20,25 @@ from musichouse.ai_client import AIClient
 from musichouse.ui.ai_worker import AIWorker
 from musichouse.ui.artist_select_dialog import ArtistSelectDialog
 from musichouse.ui.suggest_worker import SuggestWorker
+from musichouse.ui.worker_base import wire_worker
 
 logger = logging.get_logger(__name__)
+
+# Cap for a custom search: more seeds would burn tokens for little signal
+CUSTOM_SEARCH_MAX_SEEDS = 20
+
+
+def parse_artist_input(text: str) -> list[str]:
+    """Parse free-form artist input: commas, semicolons or newlines separate
+    entries; order is preserved, duplicates and blanks dropped, capped."""
+    import re
+
+    seen: list[str] = []
+    for part in re.split(r"[,;\n]+", text):
+        name = part.strip()
+        if name and name not in seen:
+            seen.append(name)
+    return seen[:CUSTOM_SEARCH_MAX_SEEDS]
 
 
 class AITab(QWidget):
@@ -28,13 +47,12 @@ class AITab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._layout = QVBoxLayout(self)
-        # Deferred: constructing AIClient() eagerly would call config.get_api_key(),
-        # which hits the OS keyring and prompts the user at startup. Build it on
-        # first use via _get_ai_client() instead.
+        # Deferred: constructing AIClient() eagerly reads config (file I/O) at
+        # startup. Build it on first use via _get_ai_client() instead.
         self._ai_client: AIClient | None = None
         self._artists_loaded = False
         self._all_artists = []  # Store all artists for filtering
-        self._worker: AIWorker | None = None
+        self._worker: AIWorker | SuggestWorker | None = None
         self._search_timer = QTimer()
         self._search_timer.setSingleShot(True)
         self._search_timer.timeout.connect(self._refresh_artist_combo)
@@ -46,38 +64,52 @@ class AITab(QWidget):
         """Set up the UI components."""
         # Artist selection with search
         self._layout.addWidget(
-            QLabel("Select an artist to get suggestions:")
+            QLabel(self.tr("Select an artist to get suggestions:"))
         )
         
         # Search box
         self._search_input = QLineEdit()
-        self._search_input.setPlaceholderText("Search artists...")
+        self._search_input.setPlaceholderText(self.tr("Search artists..."))
         self._search_input.textChanged.connect(self._on_search_changed)
         self._layout.addWidget(self._search_input)
         
         self._artist_combo = QComboBox()
-        self._artist_combo.addItem("Select an artist...")
+        self._artist_combo.addItem(self.tr("Select an artist..."))
         self._artist_combo.setMaxVisibleItems(15)  # Show 15 items in dropdown
         self._layout.addWidget(self._artist_combo)
 
         self._artist_count_label = QLabel("0 artists available")
         # Get suggestions button
-        self._get_suggestions_button = QPushButton("Get Similar Artists")
+        self._get_suggestions_button = QPushButton(self.tr("Get Similar Artists"))
         self._get_suggestions_button.clicked.connect(self._get_similar_artists)
         self._layout.addWidget(self._get_suggestions_button)
 
         # Suggest artists button
-        self._suggest_artists_button = QPushButton("Suggest artists for me")
+        self._suggest_artists_button = QPushButton(self.tr("Suggest artists for me"))
         self._suggest_artists_button.clicked.connect(self._suggest_artists_flow)
         self._layout.addWidget(self._suggest_artists_button)
 
-        # Cancel button
-        self._get_suggestions_button = QPushButton("Get Similar Artists")
-        self._get_suggestions_button.clicked.connect(self._get_similar_artists)
-        self._layout.addWidget(self._get_suggestions_button)
+        # T45: custom taste search - free artist list + optional custom prompt
+        custom_group = QGroupBox(self.tr("Custom taste search"))
+        custom_layout = QVBoxLayout(custom_group)
+        self._custom_artists_input = QPlainTextEdit()
+        self._custom_artists_input.setPlaceholderText(
+            self.tr("Artists you like, one per row or comma separated")
+        )
+        self._custom_artists_input.setMaximumHeight(80)
+        custom_layout.addWidget(self._custom_artists_input)
+        self._custom_prompt_input = QLineEdit()
+        self._custom_prompt_input.setPlaceholderText(
+            self.tr("Optional guidance, e.g. 'dark 80s italo disco, instrumental'")
+        )
+        custom_layout.addWidget(self._custom_prompt_input)
+        self._custom_suggest_button = QPushButton(self.tr("Find similar artists from my list"))
+        self._custom_suggest_button.clicked.connect(self._on_custom_suggest_clicked)
+        custom_layout.addWidget(self._custom_suggest_button)
+        self._layout.addWidget(custom_group)
 
         # Cancel button
-        self._cancel_button = QPushButton("Cancel")
+        self._cancel_button = QPushButton(self.tr("Cancel"))
         self._cancel_button.clicked.connect(self._cancel_request)
         self._cancel_button.setEnabled(False)
         self._layout.addWidget(self._cancel_button)
@@ -106,7 +138,7 @@ class AITab(QWidget):
         self._all_artists = sorted(artists)
         
         self._artist_combo.clear()
-        self._artist_combo.addItem("Select an artist...")
+        self._artist_combo.addItem(self.tr("Select an artist..."))
         
         for artist in self._all_artists:
             self._artist_combo.addItem(artist)
@@ -133,7 +165,7 @@ class AITab(QWidget):
         
         # Update combo box
         self._artist_combo.clear()
-        self._artist_combo.addItem("Select an artist...")
+        self._artist_combo.addItem(self.tr("Select an artist..."))
         
         for artist in filtered:
             self._artist_combo.addItem(artist)
@@ -228,9 +260,7 @@ class AITab(QWidget):
 
         # Create and configure worker
         self._worker = AIWorker(artist, self._get_ai_client())
-        self._worker.finished.connect(self._on_worker_finished)
-        self._worker.progress.connect(self._on_worker_progress)
-        self._worker.error.connect(self._on_worker_error)
+        wire_worker(self._worker, on_progress=self._on_worker_progress, on_error=self._on_worker_error, extra={"finished": self._on_worker_finished})
         self._worker.start()
 
     def _set_loading_state(self, loading: bool):
@@ -241,8 +271,8 @@ class AITab(QWidget):
         self._artist_combo.setEnabled(not loading)
         
         if loading:
-            self._suggestions_display.setText("Loading...")
-            self._genre_label.setText("Genres: Loading...")
+            self._suggestions_display.setText(self.tr("Loading..."))
+            self._genre_label.setText(self.tr("Genres: Loading..."))
 
     def _on_worker_progress(self, message: str):
         """Handle progress update from worker."""
@@ -288,12 +318,12 @@ class AITab(QWidget):
         
         logger.error(f"Worker error: {error_msg}")
         self._set_loading_state(False)
-        self._suggestions_display.setText(user_msg)
+        self._suggestions_display.setText(self.tr(user_msg))
         self._genre_label.setText("Genres: Error")
     def _suggest_artists_flow(self):
         """Flow for suggesting artists based on multiple seed artists."""
         if not self._artists_loaded and not self.load_artists_from_db():
-            self._suggestions_display.setText("No artists available in library to use as seeds.")
+            self._suggestions_display.setText(self.tr("No artists available in library to use as seeds."))
             return
 
         # 1. Artist Selection Dialog
@@ -326,6 +356,41 @@ class AITab(QWidget):
         # Start the processing loop
         self._process_next_seed()
 
+    def _on_custom_suggest_clicked(self):
+        """T45: search from a free list of artists plus optional guidance."""
+        seeds = parse_artist_input(self._custom_artists_input.toPlainText())
+        if not seeds:
+            self._suggestions_display.setText(
+                self.tr("Enter at least one artist in the custom list.")
+            )
+            return
+
+        self._custom_run = True
+        self._current_suggestions = {}
+        self._set_loading_state(True)
+
+        from musichouse import config
+        from musichouse.leaderboard_cache import LeaderboardCache
+
+        # Cache instance for genre lookup and indexed-artist filtering;
+        # custom runs read it but never write suggestion results (T45)
+        self._suggestion_cache = LeaderboardCache(config.get_config_dir())
+
+        genres_map = {
+            s: genres for s, genres in (
+                (s, self._suggestion_cache.get_artist_genres(s))
+                for s in seeds
+            ) if genres is not None
+        }
+        prompt = self._custom_prompt_input.text().strip()
+        self._worker = SuggestWorker(
+            seeds, self._get_ai_client(), genres_map=genres_map,
+            extra_context=prompt or None,
+        )
+        wire_worker(self._worker, on_progress=self._on_suggest_progress, on_error=self._on_suggest_error, extra={"finished": self._on_suggest_finished})
+        self._worker.seed_result.connect(self._on_suggest_seed_result)
+        self._worker.start()
+
     def _process_next_seed(self):
         """Process seeds one by one: check cache, then worker."""
         if not self._remaining_seeds:
@@ -343,23 +408,21 @@ class AITab(QWidget):
             self._process_next_seed()
         else:
             logger.info(f"Cache miss for seed: {seed}. Starting worker...")
-            # Use SuggestWorker for a single seed (or we could use SuggestWorker for all, 
-            # but the contract says SuggestWorker takes seeds: list[str]. 
-            # Let's use it for all remaining seeds + the current one to be efficient, 
-            # but we must manage the state).
-            
-            # Actually, the contract says SuggestWorker(seeds: list[str], ai_client) 
-            # and emits seed_result(str, list). Let's just start it once for all seeds.
-            
-            # Re-evaluating: If some are cached, we only need the worker for the non-cached ones.
+            # Use SuggestWorker for all remaining non-cached seeds
             non_cached_seeds = [seed] + self._remaining_seeds
-            self._remaining_seeds = [] # Worker will handle the rest
+            self._remaining_seeds = []  # Worker will handle the rest
             
-            self._worker = SuggestWorker(non_cached_seeds, self._get_ai_client())
-            self._worker.progress.connect(self._on_suggest_progress)
+            # Build genres_map for these seeds from the cache
+            genres_map = {
+                s: genres for s, genres in (
+                    (s, self._suggestion_cache.get_artist_genres(s)) 
+                    for s in non_cached_seeds
+                ) if genres is not None
+            }
+            
+            self._worker = SuggestWorker(non_cached_seeds, self._get_ai_client(), genres_map=genres_map)
+            wire_worker(self._worker, on_progress=self._on_suggest_progress, on_error=self._on_suggest_error, extra={"finished": self._on_suggest_finished})
             self._worker.seed_result.connect(self._on_suggest_seed_result)
-            self._worker.error.connect(self._on_suggest_error)
-            self._worker.finished.connect(self._on_suggest_finished)
             self._worker.start()
 
     def _on_suggest_progress(self, message: str):
@@ -371,13 +434,9 @@ class AITab(QWidget):
 
     def _handle_seed_result(self, seed: str, results: list[dict]):
         # Filter out artists already in library and the seeds themselves
-        from musichouse import config
-        from musichouse.leaderboard_cache import LeaderboardCache
         
-        # Get current indexed artists to filter
-        temp_cache = LeaderboardCache(config.get_config_dir())
-        indexed_artists = temp_cache.get_all_indexed_artists()
-        temp_cache.close()
+        # Get current indexed artists to filter - reuse self._suggestion_cache
+        indexed_artists = self._suggestion_cache.get_all_indexed_artists()
         
         filtered = [
             r for r in results 
@@ -386,18 +445,19 @@ class AITab(QWidget):
         
         if filtered:
             self._current_suggestions[seed] = filtered
-            # Save raw suggestions to cache (as per contract, cache stores raw, filtering at display)
-            # Wait, contract says: save_similar_artists(seed, filtered_suggestions)
-            # Let's follow the contract exactly.
-            self._suggestion_cache.save_similar_artists(seed, filtered)
+            # Save raw suggestions to cache - except custom-prompt runs, whose
+            # results are prompt-specific and must not poison the standard cache
+            if not getattr(self, "_custom_run", False):
+                self._suggestion_cache.save_similar_artists(seed, filtered)
         
     def _on_suggest_finished(self):
         self._finalize_suggestions()
 
     def _finalize_suggestions(self):
+        self._custom_run = False
         self._set_loading_state(False)
         if not self._current_suggestions:
-            self._suggestions_display.setText("No new suggestions — all similar artists are already in your library.")
+            self._suggestions_display.setText(self.tr("No new suggestions — all similar artists are already in your library."))
             return
             
         # Display grouped results
@@ -413,10 +473,11 @@ class AITab(QWidget):
         if hasattr(self, '_suggestion_cache'):
             self._suggestion_cache.close()
 
-    def _on_suggest_error(self, error_msg: str):
+    def _on_suggest_error(self, seed: str, error_msg: str):
         """Handle error for suggest artists flow."""
         # Reuse existing _on_worker_error logic
-        self._on_worker_error(error_msg)
+        full_error = f"{seed}: {error_msg}"
+        self._on_worker_error(full_error)
         if hasattr(self, '_suggestion_cache'):
             self._suggestion_cache.close()
         self._genre_label.setText("Genres: Error")
@@ -427,6 +488,6 @@ class AITab(QWidget):
             logger.info("Cancelling worker request")
             self._worker.stop()
             self._set_loading_state(False)
-            self._suggestions_display.append("Request cancelled.")
+            self._suggestions_display.append(self.tr("Request cancelled."))
             if hasattr(self, '_suggestion_cache'):
                 self._suggestion_cache.close()

@@ -1,13 +1,14 @@
 """Worker thread for batch artist suggestions."""
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 
 from musichouse import log_setup as logging
+from musichouse.ui.worker_base import BaseWorker
 
 logger = logging.get_logger(__name__)
 
 
-class SuggestWorker(QThread):
+class SuggestWorker(BaseWorker):
     """Worker thread for batch AI artist suggestions.
     
     Runs multiple seed artists sequentially, calling the AI client for each.
@@ -25,38 +26,38 @@ class SuggestWorker(QThread):
     error = pyqtSignal(str, str)
     finished = pyqtSignal()
     
-    def __init__(self, seeds: list[str], ai_client):
+    def __init__(self, seeds: list[str], ai_client, genres_map: dict[str, list[str]] | None = None,
+                 extra_context: str | None = None):
         super().__init__()
         self._seeds = seeds
         self._ai_client = ai_client
-        self._stop = False
+        self._genres_map = genres_map or {}
+        self._extra_context = extra_context
     
-    def run(self):
+    def run_impl(self):
         """Execute batch suggestions in background thread."""
-        try:
-            for seed in self._seeds:
-                if self._stop:
-                    logger.info(f"Stop requested, stopping after {seed}")
-                    break
-                
-                self.progress.emit(seed)
-                
-                try:
-                    suggestions = self._ai_client.get_similar_artists_json(seed)
-                    self.seed_result.emit(seed, suggestions)
-                except Exception as e:  # noqa: BLE001
-                    error_msg = str(e)
-                    logger.error(f"Error getting suggestions for {seed}: {error_msg}")
-                    self.error.emit(seed, error_msg)
+        for seed in self._seeds:
+            if self._check_stopped():
+                logger.info(f"Stop requested, stopping after {seed}")
+                break
             
-            self.finished.emit()
+            self.progress.emit(seed)
             
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Unexpected error in SuggestWorker: {e}")
-            self.error.emit("__worker__", str(e))
-            self.finished.emit()
+            try:
+                # Get genres for this seed if available
+                genres = self._genres_map.get(seed)
+                suggestions = self._ai_client.get_similar_artists_json(
+                    seed, genres=genres, extra_context=self._extra_context
+                )
+                self.seed_result.emit(seed, suggestions)
+            except Exception as e:  # noqa: BLE001
+                error_msg = str(e)
+                logger.error(f"Error getting suggestions for {seed}: {error_msg}")
+                self.error.emit(seed, error_msg)
+        
+        self.finished.emit()
     
     def stop(self):
         """Stop the worker gracefully."""
-        self._stop = True
+        super().stop()
         self.quit()

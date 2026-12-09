@@ -2,18 +2,19 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 
 from musichouse import log_setup as logging
 from musichouse.ai_client import AIClient
 from musichouse.leaderboard_cache import LeaderboardCache
 from musichouse.musicbrainz_client import MusicBrainzClient, MusicBrainzError
 from musichouse.organizer import FolderType, analyze_folder_structure
+from musichouse.ui.worker_base import BaseWorker
 
 logger = logging.get_logger(__name__)
 
 
-class OrganizeWorker(QThread):
+class OrganizeWorker(BaseWorker):
     """Worker thread that analyzes folder structure, fetches genres, and gets AI suggestions.
 
     Orchestrates the folder organization analysis pipeline:
@@ -26,8 +27,8 @@ class OrganizeWorker(QThread):
 
     progress = pyqtSignal(str)  # status message
     analysis_finished = pyqtSignal(dict)  # result dict with "moves", "renames", "folders"
-    error = pyqtSignal(str)  # error message
     progress_percent = pyqtSignal(int, int)  # current_index, total_count
+    genres_skipped = pyqtSignal(int)  # T44: MusicBrainz went unavailable; N artists left without genres
 
     def __init__(self, cache: LeaderboardCache, ai_client: AIClient,
                  base_path: Path, parent=None):
@@ -43,13 +44,8 @@ class OrganizeWorker(QThread):
         self._cache = cache
         self._ai_client = ai_client
         self._base_path = base_path
-        self._stop_flag = False
 
-    def stop(self):
-        """Request stop of the worker. Called from GUI thread."""
-        self._stop_flag = True
-
-    def run(self):
+    def run_impl(self):
         """Main orchestration loop for folder organization analysis."""
         try:
             # Step 1: Analyze folder structure
@@ -67,11 +63,18 @@ class OrganizeWorker(QThread):
             artist_genres: dict[str, list[str]] = {}
             sorted_artists = sorted(artists_to_fetch)
             total = len(sorted_artists)
+            _mb_consecutive_failures = 0
+            _mb_disabled = False
             for i, artist in enumerate(sorted_artists, 1):
-                if self._stop_flag:
+                if self._check_stopped():
                     logger.info("OrganizeWorker stopped by user during genre fetching")
                     self.analysis_finished.emit({})
                     return
+
+                # T44: circuit breaker - stop hammering a dying service
+                if _mb_disabled:
+                    artist_genres[artist] = []
+                    continue
 
                 self.progress.emit(f"Fetching genre {i}/{total}: {artist}")
                 self.progress_percent.emit(i, total)
@@ -79,12 +82,23 @@ class OrganizeWorker(QThread):
                 try:
                     genres = musicbrainz_client.get_artist_genres(artist)
                     artist_genres[artist] = genres
+                    _mb_consecutive_failures = 0
                 except MusicBrainzError as e:
-                    logger.warning(f"MusicBrainz error for {artist}: {e}")
+                    _mb_consecutive_failures += 1
+                    if _mb_consecutive_failures >= 5:
+                        remaining = total - (i - 1)
+                        _mb_disabled = True
+                        logger.warning(
+                            f"MusicBrainz unavailable ({_mb_consecutive_failures} consecutive failures: {e}) - "
+                            f"skipping genre lookup for the remaining {remaining} artists"
+                        )
+                        self.genres_skipped.emit(remaining)
+                    else:
+                        logger.warning(f"MusicBrainz error for {artist}: {e}")
                     artist_genres[artist] = []
 
             # Step 4: Check stop flag before AI call
-            if self._stop_flag:
+            if self._check_stopped():
                 logger.info("OrganizeWorker stopped by user before AI analysis")
                 self.analysis_finished.emit({})
                 return

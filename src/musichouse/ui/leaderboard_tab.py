@@ -28,7 +28,7 @@ class LeaderboardTab(QWidget):
     def _setup_ui(self):
         """Set up the UI components."""
         # Title
-        title = QLabel("Top Artists")
+        title = QLabel(self.tr("Top Artists"))
         title.setStyleSheet("font-size: 16px; font-weight: bold;")
         self._layout.addWidget(title)
 
@@ -47,7 +47,7 @@ class LeaderboardTab(QWidget):
         self._layout.addWidget(self._table)
         
         # Empty state label
-        self._empty_label = QLabel("No scan data yet. Click 'Scan' to build the leaderboard.")
+        self._empty_label = QLabel(self.tr("No scan data yet. Click 'Scan' to build the leaderboard."))
         self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_label.setStyleSheet("color: gray; font-style: italic;")
         self._empty_label.setVisible(False)

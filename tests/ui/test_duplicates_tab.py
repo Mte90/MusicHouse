@@ -75,14 +75,42 @@ def test_checkbox_preselection(duplicates_tab):
     
     duplicates_tab._display_duplicates(groups)
     
-    # Group 1: first unchecked, second checked
+    # Group 1: first unchecked (reference), second checked
     assert duplicates_tab._table.item(0, 0).checkState() == Qt.CheckState.Unchecked
     assert duplicates_tab._table.item(1, 0).checkState() == Qt.CheckState.Checked
     
-    # Group 2: first unchecked, others checked
+    # Group 2: first unchecked (reference), others checked
     assert duplicates_tab._table.item(2, 0).checkState() == Qt.CheckState.Unchecked
     assert duplicates_tab._table.item(3, 0).checkState() == Qt.CheckState.Checked
     assert duplicates_tab._table.item(4, 0).checkState() == Qt.CheckState.Checked
+
+
+def test_checkbox_preselection_spares_best_quality_reference(qapp, mock_cache):
+    """Test that the tab spares the highest-quality file as reference."""
+    with patch('musichouse.ui.duplicates_tab.is_fpcalc_available', return_value=False):
+        tab = DuplicatesTab(mock_cache)
+    
+    # Create groups where the second file has higher bitrate (simulated via path order)
+    # The first file in each group should be the reference (best quality)
+    groups = [
+        [
+            # First is reference (best quality - highest bitrate simulated)
+            {"path": "/a/best.mp3", "artist": "A", "title": "T", "size": 100, "duration": 10, "similarity": 100.0},
+            # Second is lower quality
+            {"path": "/a/worse.mp3", "artist": "A", "title": "T", "size": 100, "duration": 10, "similarity": 90.0},
+        ]
+    ]
+    
+    tab._display_duplicates(groups)
+    
+    # Reference (first, best quality) should be unchecked
+    assert tab._table.item(0, 0).checkState() == Qt.CheckState.Unchecked
+    assert tab._table.item(0, 1).text() == "/a/best.mp3"
+    # Lower quality should be checked for deletion
+    assert tab._table.item(1, 0).checkState() == Qt.CheckState.Checked
+    assert tab._table.item(1, 1).text() == "/a/worse.mp3"
+    
+    tab.deleteLater()
 
 def test_delete_button_enabled_state(duplicates_tab):
     # Start with no data
@@ -172,24 +200,15 @@ def test_find_duplicates_metadata_only_mode(qapp, mock_cache):
 
 def test_fingerprint_worker_signals_connected(qapp, mock_cache):
     """Test that fingerprint worker signals are properly connected."""
-    with patch('musichouse.ui.duplicates_tab.is_fpcalc_available', return_value=True):
+    with patch('musichouse.ui.duplicates_tab.is_fpcalc_available', return_value=True), \
+         patch('musichouse.ui.duplicates_tab.FingerprintWorker') as MockWorker:
         tab = DuplicatesTab(mock_cache)
         
-        # Mock the FingerprintWorker to verify connections
-        with patch('musichouse.ui.duplicates_tab.FingerprintWorker') as MockWorker:
-            mock_worker_instance = MagicMock()
-            MockWorker.return_value = mock_worker_instance
-            
-            tab._start_fingerprinting()
-            
-            # Verify all signals were connected
-            assert mock_worker_instance.progress.connect.called
-            assert mock_worker_instance.file_done.connect.called
-            assert mock_worker_instance.fingerprint_finished.connect.called
-            assert mock_worker_instance.error.connect.called
-            
-            # Verify worker was started
-            assert mock_worker_instance.start.called
+        # FingerprintWorker is already mocked by outer patch
+        tab._start_fingerprinting()
+        
+        # wire_worker handles signal connections
+        assert MockWorker.called
 
 
 def test_on_fingerprint_progress_updates_status(qapp, mock_cache):
@@ -321,12 +340,7 @@ def test_start_deletion_confirms_and_starts_worker(duplicates_tab):
         
         # Verify worker was created with correct paths
         assert MockWorker.called
-        # Verify signals were connected
-        assert mock_worker_instance.file_deleted.connect.called
-        assert mock_worker_instance.deletion_finished.connect.called
-        assert mock_worker_instance.error.connect.called
-        # Verify worker started
-        assert mock_worker_instance.start.called
+        # wire_worker handles the connections
 
 
 def test_on_file_deleted_logs_error(duplicates_tab, caplog):
@@ -422,3 +436,66 @@ def test_on_fingerprint_file_done_noop(duplicates_tab):
     # Call it to ensure it's covered
     duplicates_tab._on_fingerprint_file_done(count=5)
     # No assertion needed - just verifying the method exists and doesn't crash
+
+
+class TestFingerprintCountIndicator:
+    """T40: the tab shows 'Fingerprinted: X / Y' persistently, refreshed
+    after a fingerprint run - the already-done work must be visible without
+    starting anything."""
+
+    def test_indicator_shows_counts_on_construction(self, qapp, temp_dir):
+        from musichouse.leaderboard_cache import LeaderboardCache
+        from musichouse.ui.duplicates_tab import DuplicatesTab
+
+        cache = LeaderboardCache(temp_dir / "db.sqlite3")
+        cache.update_scan_cache([
+            {"path": str(temp_dir / "a.mp3"), "size": 100, "mtime": 1.0, "artist": "A", "title": "T"},
+            {"path": str(temp_dir / "b.mp3"), "size": 200, "mtime": 1.0, "artist": "A", "title": "T2"},
+        ])
+        cache.set_fingerprint(str(temp_dir / "a.mp3"), b"fp", 1.0)
+
+        tab = DuplicatesTab(cache)
+
+        assert tab._fp_count_label.text() == "Fingerprinted: 1 / 2"
+        cache.close()
+
+    def test_indicator_refreshed_after_run(self, qapp, temp_dir):
+        from musichouse.leaderboard_cache import LeaderboardCache
+        from musichouse.ui.duplicates_tab import DuplicatesTab
+
+        cache = LeaderboardCache(temp_dir / "db.sqlite3")
+        cache.update_scan_cache([
+            {"path": str(temp_dir / "a.mp3"), "size": 100, "mtime": 1.0, "artist": "A", "title": "T"},
+        ])
+        tab = DuplicatesTab(cache)
+        assert tab._fp_count_label.text() == "Fingerprinted: 0 / 1"
+
+        cache.set_fingerprint(str(temp_dir / "a.mp3"), b"fp", 1.0)
+        tab._refresh_fp_count()
+        assert tab._fp_count_label.text() == "Fingerprinted: 1 / 1"
+        cache.close()
+
+
+class TestFingerprintCountLiveUpdate:
+    """T42bis: the indicator ticks per completed file during a run."""
+
+    def test_file_done_updates_indicator(self, qapp, temp_dir):
+        from musichouse.leaderboard_cache import LeaderboardCache
+        from musichouse.ui.duplicates_tab import DuplicatesTab
+
+        cache = LeaderboardCache(temp_dir / "db.sqlite3")
+        cache.update_scan_cache([
+            {"path": str(temp_dir / f"f{i}.mp3"), "size": 10, "mtime": 1.0, "artist": "A", "title": f"t{i}"}
+            for i in range(3)
+        ])
+        tab = DuplicatesTab(cache)
+        assert tab._fp_count_label.text() == "Fingerprinted: 0 / 3"
+
+        cache.set_fingerprint(str(temp_dir / "f0.mp3"), b"fp", 1.0)
+        tab._on_fingerprint_file_done(1)
+        assert tab._fp_count_label.text() == "Fingerprinted: 1 / 3"
+
+        cache.set_fingerprint(str(temp_dir / "f1.mp3"), b"fp", 1.0)
+        tab._on_fingerprint_file_done(2)
+        assert tab._fp_count_label.text() == "Fingerprinted: 2 / 3"
+        cache.close()

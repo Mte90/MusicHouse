@@ -21,7 +21,7 @@ from musichouse.scanner import MP3Scanner
 
 @pytest.fixture(autouse=True)
 def mock_exclude_dirs():
-    """Mock config.get_exclude_dirs to avoid keyring access.
+    """Mock config.get_exclude_dirs for isolation from the user's config file.
     
     Returns default exclude dirs that scanner.py uses internally.
     """

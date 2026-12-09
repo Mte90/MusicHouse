@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from typing import Any
+
+import eyed3
 
 from musichouse.fingerprint import (
     durations_match,
@@ -15,6 +19,60 @@ logger = logging.getLogger(__name__)
 
 SIMILARITY_THRESHOLD = 85.0  # percent
 DURATION_TOLERANCE = 2.0     # seconds
+
+
+def _get_bitrate(path: str) -> tuple[int, int]:
+    """Get (bitrate_kbps, sample_rate_khz) for an MP3 file.
+    
+    Returns (0, 0) if bitrate is unreadable (treated as lowest quality).
+    Lazy import: eyed3 loaded inside this function.
+    """
+    try:
+        audio: Any = eyed3.load(path)
+        if audio and audio.audio_properties:
+            # bitrate is in kbps, sample_rate in Hz
+            bitrate = audio.audio_properties.bit_rate // 1000  # Convert to kbps
+            sample_rate = audio.audio_properties.sample_rate // 1000  # Convert to kHz
+            return (bitrate, sample_rate)
+    except (OSError, AttributeError, TypeError) as e:
+        # Any error reading -> treat as lowest quality
+        logger.debug(f"Could not read bitrate for {path}: {e}")
+    return (0, 0)
+
+
+def pick_reference(paths: list[str], bitrate_reader: Callable[[str], tuple[int, int]] | None = None) -> str:
+    """Pick the best reference copy from a list of duplicate paths.
+    
+    Ranking (highest quality first):
+    1. Higher bitrate (kbps)
+    2. Higher sample rate (kHz) - tie-breaker
+    3. Shallower path (fewer directory levels - less "backup/old" nesting)
+    4. Path string (deterministic tie-breaker)
+    
+    Args:
+        paths: List of file paths to rank
+        bitrate_reader: Optional callable for testing; defaults to _get_bitrate
+    
+    Returns:
+        The path with highest quality audio
+    """
+    if not paths:
+        raise ValueError("paths list cannot be empty")
+    
+    if bitrate_reader is None:
+        bitrate_reader = _get_bitrate
+    
+    def sort_key(path: str) -> tuple[int, int, int, str]:
+        """Sort key: higher is better for first 3 fields, so we negate them."""
+        bitrate, sample_rate = bitrate_reader(path)
+        depth = path.count('/')
+        # Negate bitrate and sample_rate so higher values sort first
+        # Negate depth so shallower paths sort first
+        return (-bitrate, -sample_rate, depth, path)
+    
+    # Sort and return the best (first) path
+    sorted_paths = sorted(paths, key=sort_key)
+    return sorted_paths[0]
 
 
 def _normalize_metadata(value: str) -> str:
@@ -156,13 +214,23 @@ def find_duplicates_fingerprint(cache: LeaderboardCache) -> list[list[dict]]:
     groups = uf.get_groups()
     result = []
     
+    # Cache for bitrate reads within this run
+    _bitrate_cache: dict[str, tuple[int, int]] = {}
+    
+    def _cached_bitrate_reader(path: str) -> tuple[int, int]:
+        if path not in _bitrate_cache:
+            _bitrate_cache[path] = _get_bitrate(path)
+        return _bitrate_cache[path]
+    
     for group in groups:
         if len(group) < 2:
             continue
         paths = sorted(group)
         group_files = [file_by_path[p] for p in paths]
         
-        ref = group_files[0]
+        # Pick reference using quality ranking
+        ref_path = pick_reference(paths, _cached_bitrate_reader)
+        ref = next(f for f in group_files if f['path'] == ref_path)
         ref_fp = ref['fingerprint']
         
         group_result = []
@@ -196,7 +264,7 @@ def find_duplicates_metadata(cache: LeaderboardCache) -> list[list[dict]]:
     Find duplicates using metadata.
     
     Group by normalized (lowercased, stripped) artist + title.
-    Tiebreak with file size.
+    Tiebreak with quality ranking (bitrate, sample rate, path depth).
     
     Returns same structure as fingerprint version (duration and similarity will be None).
     Only returns groups with 2+ files.
@@ -215,11 +283,23 @@ def find_duplicates_metadata(cache: LeaderboardCache) -> list[list[dict]]:
             metadata_groups[key] = []
         metadata_groups[key].append(r)
     
+    # Cache for bitrate reads within this run
+    _bitrate_cache: dict[str, tuple[int, int]] = {}
+    
+    def _cached_bitrate_reader(path: str) -> tuple[int, int]:
+        if path not in _bitrate_cache:
+            _bitrate_cache[path] = _get_bitrate(path)
+        return _bitrate_cache[path]
+    
     result = []
     for files in metadata_groups.values():
         if len(files) < 2:
             continue
-        files_sorted = sorted(files, key=lambda f: f['size'], reverse=True)
+        # Sort by quality ranking (best first)
+        paths = [f['path'] for f in files]
+        ref_path = pick_reference(paths, _cached_bitrate_reader)
+        # Reorder files so reference is first
+        files_sorted = sorted(files, key=lambda f: 0 if f['path'] == ref_path else 1)
         group_result = []
         for f in files_sorted:
             group_result.append({

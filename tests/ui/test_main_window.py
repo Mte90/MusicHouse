@@ -34,7 +34,10 @@ def mock_cache_class():
     mock_instance = MagicMock()
     mock_class.return_value = mock_instance
     mock_instance.get_changed_files.return_value = ([], 0, 0, 0)
+    mock_conn = MagicMock()
+    mock_instance._get_connection.return_value = mock_conn
     mock_instance._get_connection.return_value.executemany = MagicMock()
+    mock_instance._get_connection.return_value.execute = MagicMock()
     mock_instance.close = MagicMock()
     return mock_class
 
@@ -59,8 +62,8 @@ def test_scan_worker_phase_flow_emits_signals(
     )
     
     # Patch imports - LeaderboardCache is imported inside run()
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         
         worker = ScanWorker(temp_dir)
         
@@ -110,8 +113,8 @@ def test_scan_worker_scan_stats_emits_correct_counts(
         fake_paths[:4], 2, 2, 1  # changed, new, modified, skipped
     )
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         
         worker = ScanWorker(temp_dir)
         
@@ -139,8 +142,8 @@ def test_scan_worker_empty_result_early_return(
         [], 0, 0, 1  # no changed files, 0 new, 0 modified, 1 skipped
     )
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         
         worker = ScanWorker(temp_dir)
         
@@ -187,9 +190,9 @@ def test_tag_data_json_serialization_in_bulk_insert(
     mock_audio.tag.artist = "Existing Artist"
     mock_audio.tag.title = "Existing Title"
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", return_value=mock_audio):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", return_value=mock_audio):
         
         worker = ScanWorker(temp_dir)
         worker.run()
@@ -240,9 +243,9 @@ def test_suggested_values_computed_via_parse_filename(
     mock_audio.tag.artist = None
     mock_audio.tag.title = None
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", return_value=mock_audio):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", return_value=mock_audio):
         
         worker = ScanWorker(temp_dir)
         worker.run()
@@ -282,9 +285,9 @@ def test_pause_resume_stop_no_deadlock(qapp, mock_scanner_class, mock_cache_clas
     mock_audio.tag.artist = "Artist"
     mock_audio.tag.title = "Title"
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", return_value=mock_audio):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", return_value=mock_audio):
         
         worker = ScanWorker(temp_dir)
         
@@ -317,15 +320,15 @@ def test_stop_while_paused_exits_cleanly(qapp, mock_scanner_class, mock_cache_cl
         fake_paths, 5, 0, 0
     )
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         
         worker = ScanWorker(temp_dir)
         
         # Set flags before running
         worker._paused = True
         worker._pause_event.clear()  # Ensure paused state
-        worker._stop_requested = True
+        worker._stop_flag = True
         
         # Run synchronously
         worker.run()
@@ -336,7 +339,7 @@ def test_stop_while_paused_exits_cleanly(qapp, mock_scanner_class, mock_cache_cl
         worker.scan_finished.connect(lambda *args: finished_signals.append(args))
         
         # Re-run to verify signal emission
-        worker._stop_requested = False
+        worker._stop_flag = False
         worker.run()
         
         # Verify worker completed
@@ -480,9 +483,9 @@ def test_full_scan_flow_with_mocked_dependencies(
     mock_audio.tag.artist = None
     mock_audio.tag.title = None
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", return_value=mock_audio), \
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", return_value=mock_audio), \
          patch("musichouse.ui.main_window.QFileDialog.getExistingDirectory", return_value=str(temp_dir)), \
          patch("musichouse.ui.main_window.config.set_last_directory"):
         
@@ -557,9 +560,9 @@ def test_scan_with_mixed_tag_data(qapp, mock_scanner_class, mock_cache_class, te
             mock_audio.tag.title = None
         return mock_audio
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", side_effect=mock_eyed3_load):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", side_effect=mock_eyed3_load):
         
         worker = ScanWorker(temp_dir)
         worker.run()
@@ -594,8 +597,8 @@ def test_scan_worker_handles_scan_errors(qapp, mock_scanner_class, mock_cache_cl
     # Setup mock scanner to raise an error
     mock_scanner_class.return_value.scan.side_effect = Exception("Scan failed")
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         worker = ScanWorker(temp_dir)
         
         errors = []
@@ -658,9 +661,9 @@ def test_scan_worker_with_large_batch(qapp, mock_scanner_class, mock_cache_class
     mock_audio.tag.artist = "Test Artist"
     mock_audio.tag.title = "Test Title"
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", return_value=mock_audio):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", return_value=mock_audio):
         
         worker = ScanWorker(temp_dir)
         
@@ -826,8 +829,8 @@ def test_scan_worker_filesystem_scan_callbacks(qapp, mock_scanner_class, mock_ca
     mock_scanner_class.return_value.set_progress_callback = MagicMock(side_effect=lambda cb: directory_callbacks.append('callback_set'))
     mock_scanner_class.return_value.set_file_callback = MagicMock(side_effect=lambda cb: file_callbacks.append('callback_set'))
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         
         worker = ScanWorker(temp_dir)
         worker.run()
@@ -847,8 +850,8 @@ def test_scan_worker_error_logging_after_scan(qapp, mock_scanner_class, mock_cac
         (temp_dir / "bad.mp3", "Read error")
     ]
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         
         worker = ScanWorker(temp_dir)
         worker.run()
@@ -898,9 +901,9 @@ def test_scan_worker_pause_after_each_file_logic(qapp, mock_scanner_class, mock_
     mock_audio.tag.artist = "Artist"
     mock_audio.tag.title = "Title"
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", return_value=mock_audio):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", return_value=mock_audio):
         
         worker = ScanWorker(temp_dir)
         
@@ -928,14 +931,14 @@ def test_scan_worker_stop_after_loop(qapp, mock_scanner_class, mock_cache_class,
     mock_audio.tag.artist = "Artist"
     mock_audio.tag.title = "Title"
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", return_value=mock_audio):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", return_value=mock_audio):
         
         worker = ScanWorker(temp_dir)
         
         # Set stop before running
-        worker._stop_requested = True
+        worker._stop_flag = True
         
         worker.run()
         
@@ -960,16 +963,16 @@ def test_scan_worker_pause_branch_covers_243_260(qapp, mock_scanner_class, mock_
     
     # Side effect: set stop_requested and clear pause event on first tag read
     def tag_read_side_effect(*args, **kwargs):
-        worker._stop_requested = True
+        worker._stop_flag = True
         if not first_file_processed[0]:
             first_file_processed[0] = True
             # Clear pause event AFTER first file's tag read, before line 240 check
             worker._pause_event.clear()
         return mock_audio
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", side_effect=tag_read_side_effect):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", side_effect=tag_read_side_effect):
         
         worker = ScanWorker(temp_dir)
         
@@ -982,7 +985,7 @@ def test_scan_worker_pause_branch_covers_243_260(qapp, mock_scanner_class, mock_
         worker.run()
         
         # Should have stopped due to stop_requested
-        assert worker._stop_requested
+        assert worker._stop_flag
 
 
 def test_scan_worker_stop_with_non_empty_batch_covers_267_268(qapp, mock_scanner_class, mock_cache_class, temp_dir):
@@ -999,12 +1002,12 @@ def test_scan_worker_stop_with_non_empty_batch_covers_267_268(qapp, mock_scanner
     
     # Side effect: set stop_requested on first tag read
     def tag_read_side_effect(*args, **kwargs):
-        worker._stop_requested = True
+        worker._stop_flag = True
         return mock_audio
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", side_effect=tag_read_side_effect):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", side_effect=tag_read_side_effect):
         
         worker = ScanWorker(temp_dir)
         
@@ -1017,7 +1020,7 @@ def test_scan_worker_stop_with_non_empty_batch_covers_267_268(qapp, mock_scanner
         worker.run()
         
         # Should have stopped
-        assert worker._stop_requested
+        assert worker._stop_flag
         # Verify flush was called (lines 267-268)
         conn = mock_cache_class.return_value._get_connection()
         assert conn.executemany.called
@@ -1046,9 +1049,9 @@ def test_scan_worker_resume_from_pause_covers_260(qapp, mock_scanner_class, mock
             worker._pause_event.clear()
         return mock_audio
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", side_effect=tag_read_side_effect):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", side_effect=tag_read_side_effect):
         
         worker = ScanWorker(temp_dir)
         
@@ -1070,7 +1073,7 @@ def test_scan_worker_resume_from_pause_covers_260(qapp, mock_scanner_class, mock
         worker.run()
         
         # Should complete (not stopped)
-        assert not worker._stop_requested
+        assert not worker._stop_flag
         assert files_processed[0] >= 1
 
 
@@ -1520,9 +1523,9 @@ def test_scan_worker_pause_during_tag_reading(qapp, mock_scanner_class, mock_cac
     mock_audio.tag.artist = "Artist"
     mock_audio.tag.title = "Title"
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", return_value=mock_audio):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", return_value=mock_audio):
         
         worker = ScanWorker(temp_dir)
         
@@ -1549,13 +1552,13 @@ def test_scan_worker_stop_while_paused(qapp, mock_scanner_class, mock_cache_clas
     mock_scanner_class.return_value.scan.return_value = fake_paths
     mock_cache_class.return_value.get_changed_files.return_value = (fake_paths, 3, 0, 0)
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         
         worker = ScanWorker(temp_dir)
         
         # Set stop flag before running
-        worker._stop_requested = True
+        worker._stop_flag = True
         
         # Run - should exit immediately
         worker.run()
@@ -1578,9 +1581,9 @@ def test_scan_worker_pause_after_each_file_flushes_cache(
     mock_audio.tag.artist = "Artist"
     mock_audio.tag.title = "Title"
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class), \
-         patch("musichouse.ui.main_window.eyed3.load", return_value=mock_audio):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class), \
+         patch("musichouse.ui.scan_worker.eyed3.load", return_value=mock_audio):
         
         worker = ScanWorker(temp_dir)
         
@@ -1606,8 +1609,8 @@ def test_scan_worker_pause_before_run(mock_scanner_class, mock_cache_class, temp
     mock_scanner_class.return_value.scan.return_value = fake_paths
     mock_cache_class.return_value.get_changed_files.return_value = (fake_paths, 1, 0, 0)
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         worker = ScanWorker(temp_dir)
         
         # Pause BEFORE calling run()
@@ -1647,8 +1650,8 @@ def test_scan_worker_stop_while_paused_no_files(mock_scanner_class, mock_cache_c
     mock_scanner_class.return_value.scan.return_value = fake_paths
     mock_cache_class.return_value.get_changed_files.return_value = (fake_paths, 1, 0, 0)
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         worker = ScanWorker(temp_dir)
         
         # Pause BEFORE calling run()
@@ -1688,8 +1691,8 @@ def test_scan_worker_stop_during_file_processing(mock_scanner_class, mock_cache_
     mock_scanner_class.return_value.scan.return_value = fake_paths
     mock_cache_class.return_value.get_changed_files.return_value = (fake_paths, 2, 0, 0)
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         worker = ScanWorker(temp_dir)
         
         # Start the worker in a thread
@@ -1718,8 +1721,8 @@ def test_scan_worker_stop_calls_scanner_stop(mock_scanner_class, mock_cache_clas
     mock_scanner_class.return_value.scan.return_value = fake_paths
     mock_cache_class.return_value.get_changed_files.return_value = (fake_paths, 1, 0, 0)
     
-    with patch("musichouse.ui.main_window.MP3Scanner", mock_scanner_class), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", mock_scanner_class), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         worker = ScanWorker(temp_dir)
         
         # Create a mock scanner instance
@@ -1849,8 +1852,8 @@ def test_scan_worker_run_sets_up_callbacks(mock_cache_class):
     
     mock_cache_class.return_value.get_changed_files.return_value = ([], 0, 0, 0)
     
-    with patch("musichouse.ui.main_window.MP3Scanner", return_value=mock_scanner), \
-         patch("musichouse.leaderboard_cache.LeaderboardCache", mock_cache_class):
+    with patch("musichouse.ui.scan_worker.MP3Scanner", return_value=mock_scanner), \
+         patch("musichouse.ui.scan_worker.LeaderboardCache", mock_cache_class):
         worker = ScanWorker(Path("/tmp"))
         
         # Run the worker
