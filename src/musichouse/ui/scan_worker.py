@@ -8,13 +8,12 @@ import threading
 import time
 from pathlib import Path
 
-import eyed3
 from PyQt6.QtCore import pyqtSignal
 
 from musichouse import log_setup as logging
 from musichouse.leaderboard import Leaderboard
 from musichouse.leaderboard_cache import LeaderboardCache
-from musichouse.scanner import MP3Scanner
+from musichouse.scanner import MP3Scanner, read_tags
 from musichouse.ui.worker_base import BaseWorker
 
 logger = logging.get_logger(__name__)
@@ -143,9 +142,7 @@ class ScanWorker(BaseWorker):
                         logger.debug("Scan RESUMED - continuing processing")
                     
                     try:
-                        audio_file = eyed3.load(str(file_path))
-                        artist = getattr(audio_file.tag, 'artist', None) if audio_file and audio_file.tag else None
-                        title = getattr(audio_file.tag, 'title', None) if audio_file and audio_file.tag else None
+                        artist, title = read_tags(str(file_path))
                         stat = file_path.stat() if file_path.exists() else None
                         
                         # Calculate missing flags
@@ -155,7 +152,7 @@ class ScanWorker(BaseWorker):
                         
                         # Store tag data for caching - avoids redundant eyed3.load() calls
                         tag_data = None
-                        if audio_file and audio_file.tag:
+                        if artist and title:
                             tag_data = {
                                 'artist': artist,
                                 'title': title

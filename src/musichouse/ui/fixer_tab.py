@@ -30,99 +30,11 @@ from musichouse.fixer_repository import (
     reset_scan_cache,
 )
 from musichouse.ui.fixer_dialogs import show_failure_summary
-from musichouse.ui.fixer_table import FixerTable, _TableModelItem
+from musichouse.ui.fixer_table import FixerTable
 from musichouse.ui.tag_fix_worker import TagFixWorker
 from musichouse.ui.worker_base import wire_worker
 
 logger = logging.get_logger(__name__)
-
-
-class _TableViewCompat:
-    """Compatibility wrapper for QTableView to provide old item() API for tests.
-    
-    This allows existing tests to use _table.item(row, col) while the underlying
-    implementation uses QAbstractTableModel. The wrapper translates item() calls
-    to model().index() calls.
-    """
-    
-    def __init__(self, table_view):
-        self._table_view = table_view
-    
-    def rowCount(self) -> int:
-        return self._table_view.model().rowCount()
-    
-    def columnCount(self) -> int:
-        return self._table_view.model().columnCount()
-    
-    def item(self, row: int, col: int):
-        """Return a QTableWidgetItem-like object for the given row/col.
-        
-        This is a compatibility shim - returns a simple object that provides
-        text(), data(), checkState(), setCheckState(), setText() methods
-        that delegate to the model.
-        """
-        model = self._table_view.model()
-        index = model.index(row, col)
-        return _TableModelItem(index, model)
-    
-    def indexFromItem(self, item):
-        """Compatibility - return the index for a model item."""
-        return item._index
-    
-    def visualItemRect(self, item):
-        """Compatibility - return visual rect for an item."""
-        return self._table_view.visualRect(item._index)
-    
-    def setCurrentCell(self, row: int, col: int):
-        self._table_view.setCurrentIndex(self._table_view.model().index(row, col))
-    
-    def scrollTo(self, index):
-        self._table_view.scrollTo(index)
-    
-    def viewport(self):
-        """Return the table viewport."""
-        return self._table_view.viewport()
-    
-    def model(self):
-        """Return the table model."""
-        return self._table_view.model()
-    
-    def currentRow(self) -> int:
-        """Return the current row."""
-        return self._table_view.currentIndex().row()
-    
-    def currentIndex(self):
-        """Return the current index."""
-        return self._table_view.currentIndex()
-    
-    def horizontalHeaderItem(self, column: int):
-        """Return a header item wrapper for compatibility."""
-        # QTableView doesn't have horizontalHeaderItem - return a wrapper
-        header = self._table_view.horizontalHeader()
-        model = header.model() if hasattr(header, 'model') else self._table_view.model()
-        if model and 0 <= column < model.columnCount():
-            return _HeaderItemWrapper(header, column)
-        return None
-    
-    def isSortingEnabled(self) -> bool:
-        """Return whether sorting is enabled."""
-        return self._table_view.isSortingEnabled()
-    
-    def signalsBlocked(self) -> bool:
-        return self._table_view.signalsBlocked()
-    
-    def blockSignals(self, block: bool):
-        return self._table_view.blockSignals(block)
-class _HeaderItemWrapper:
-    """A QTableWidgetItem-like wrapper for header items."""
-    
-    def __init__(self, header_view, column: int):
-        self._header_view = header_view
-        self._column = column
-    
-    def text(self):
-        # Get header text from the header view
-        return self._header_view.model().headerData(self._column, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole) or ""
 
 
 class FixerTab(QWidget):
@@ -131,6 +43,8 @@ class FixerTab(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._fixer_table = FixerTable(self)
+        # T50-bis: Direct QTableView reference (replaced TableWrapper compat layer)
+        self._table = self._fixer_table.table
         # Let the table read the shell-owned filter combo during internal
         # re-renders (drag-fill) without owning the toolbar widgets.
         self._fixer_table._filter_text_provider = lambda: self._filter_combo.currentText()
@@ -154,15 +68,10 @@ class FixerTab(QWidget):
         self._ctrl_d_shortcut.setAutoRepeat(False)
 
     # ------------------------------------------------------------------
-    # Compat forwards: table internals owned by FixerTable
+    # Table access (delegates to FixerTable)
     # ------------------------------------------------------------------
 
-    @property
-    def _table(self):
-        # Return compatibility wrapper instead of raw QTableView
-        if not hasattr(self, '_table_compat'):
-            self._table_compat = _TableViewCompat(self._fixer_table.table)
-        return self._table_compat
+        # T50-bis: Direct QTableView reference (replaced TableWrapper compat layer)
 
     @property
     def _files_data(self) -> list[dict[str, Any]]:
@@ -252,7 +161,7 @@ class FixerTab(QWidget):
                    suggested_artist, suggested_title, missing_artist, missing_title.
         """
         self._fixer_table.add_entry(entry, self._filter_combo.currentText())
-        self._count_label.setText(f"{self._table.rowCount()} of {len(self._files_data)}")
+        self._count_label.setText(f"{self._table.model().rowCount()} of {len(self._files_data)}")
 
     def get_selected_files(self) -> list[Path]:
         """Get list of selected file paths (from checkboxes)."""
@@ -552,7 +461,7 @@ class FixerTab(QWidget):
         the next file.
         """
         # Get current row
-        current_row = self._table.currentRow()
+        current_row = self._table.currentIndex().row()
         if current_row < 0:
             return
         
@@ -663,7 +572,7 @@ class FixerTab(QWidget):
         # Prepare files data with current table values (same as fix_selected)
         files_to_fix = []
         model = self._table.model()
-        for row in range(self._table.rowCount()):
+        for row in range(self._table.model().rowCount()):
             checkbox_index = model.index(row, 0)
             data_idx = checkbox_index.data(Qt.ItemDataRole.UserRole)
             if data_idx is None or not (0 <= data_idx < len(self._files_data)):
@@ -710,7 +619,7 @@ class FixerTab(QWidget):
     def _set_buttons_enabled(self, enabled: bool):
         """Enable or disable fix buttons."""
         self._fix_selected_btn.setEnabled(enabled)
-        self._fix_next_btn.setEnabled(enabled and self._table.currentRow() >= 0)
+        self._fix_next_btn.setEnabled(enabled and self._table.currentIndex().row() >= 0)
         self._fix_all_btn.setEnabled(enabled)
 
     def _on_fix_progress(self, index: int, filename: str):
@@ -829,7 +738,7 @@ class FixerTab(QWidget):
 
         # Find the rows whose entry matches this exact path
         model = self._table.model()
-        for row in range(self._table.rowCount()):
+        for row in range(self._table.model().rowCount()):
             checkbox_index = model.index(row, 0)
             data_idx = checkbox_index.data(Qt.ItemDataRole.UserRole)
             if data_idx is None or not (0 <= data_idx < len(self._files_data)):
@@ -887,7 +796,7 @@ class FixerTab(QWidget):
         self._fixer_table._model.set_filtered_indices(list(range(len(self._files_data))))
 
         # Update empty state
-        self._update_empty_state(self._table.rowCount() == 0)
+        self._update_empty_state(self._table.model().rowCount() == 0)
 
     def _update_empty_state(self, has_data: bool) -> None:
         """Show/hide empty state label."""
@@ -920,7 +829,7 @@ class FixerTab(QWidget):
             if filtered_idx == data_idx:
                 # Select and scroll to this row (table is NoSelection by design,
                 # so current cell + scroll is the row-highlight equivalent)
-                self._table.setCurrentCell(visual_row, 1)
+                self._table.setCurrentIndex(self._table.model().index(visual_row, 1))
                 self._table.scrollTo(model.index(visual_row, 1))
                 return
 

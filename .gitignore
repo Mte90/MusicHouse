@@ -11,3 +11,6 @@ __pycache__/
 .coverage
 config.json
 *.db
+
+# build artifacts
+src/musichouse.egg-info/
