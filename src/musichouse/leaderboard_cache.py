@@ -187,6 +187,15 @@ class LeaderboardCache:
         """
         return self._suggestions_repo.get_artist_genres(artist_name)
 
+    def get_all_artist_genres(self) -> dict[str, list[str]]:
+        """Get all artist-genre pairs in a single query.
+
+        Returns:
+            Dict mapping artist name to list of genres.
+            Artists with no genres are simply absent.
+        """
+        return self._suggestions_repo.get_all_artist_genres()
+
     # ==================== Shared ====================
 
 

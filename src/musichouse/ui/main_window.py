@@ -199,14 +199,6 @@ class MainWindow(QMainWindow):
         # DPI-safe: use minimum height based on font metrics instead of fixed height
         font_height = self._status_label.fontMetrics().height()
         self._status_label.setMinimumHeight(font_height + 4)
-        
-        # Add fingerprint mode indicator
-        from musichouse.fingerprint import is_fpcalc_available
-        fp_available = is_fpcalc_available()
-        mode_text = "🔍 Duplicate mode: Fingerprint (fpcalc detected)" if fp_available else "🔍 Duplicate mode: Metadata only (fpcalc not found)"
-        self._mode_indicator = QLabel(mode_text)
-        self._mode_indicator.setToolTip("When fpcalc is available, duplicate detection uses audio fingerprinting for higher accuracy. Otherwise, it falls back to metadata (artist + title) matching.")
-        self.statusBar().addPermanentWidget(self._mode_indicator)
     
     def _setup_progress_bar(self) -> None:
         """Set up the progress bar."""
@@ -525,6 +517,18 @@ class MainWindow(QMainWindow):
         # DB update is already handled in _on_scan_finished via leaderboard.update_from_files
         # This signal is available for future extensions
     
+    def _stop_ai_worker_on_close(self):
+        """Stop the AI tab's worker before the widgets are destroyed.
+
+        A QThread destroyed mid-run aborts the process ("QThread: Destroyed
+        while thread is still running"). Categorize results are persisted
+        per chunk, so stopping loses nothing.
+        """
+        ai_worker = getattr(self._ai_tab, "_worker", None)
+        if ai_worker is not None and ai_worker.isRunning():
+            ai_worker.stop()
+            ai_worker.wait(5000)
+
     def closeEvent(self, event):
         """Handle window close."""
         if self._is_scanning and self._scan_worker:
@@ -554,6 +558,7 @@ class MainWindow(QMainWindow):
                 self._pause_btn.setText(self.tr("Pause"))
                 self._status_label.setText("Scan stopped")
                 logger.info("Scan stopped during window close")
+                self._stop_ai_worker_on_close()
                 
                 event.accept()
             else:
@@ -564,6 +569,7 @@ class MainWindow(QMainWindow):
                 # Worker exists but is not running, clean it up
                 self._scan_worker = None
                 self._is_scanning = False
+            self._stop_ai_worker_on_close()
             event.accept()
         
         # Cleanup

@@ -915,6 +915,65 @@ def test_remove_fixed_rows_empty_list(fixer_tab, temp_dir):
     
     assert len(fixer_tab._files_data) == initial_count
 
+
+def test_on_fix_finished_unchecks_all_remaining_rows(fixer_tab, temp_dir):
+    """Test that _on_fix_finished unchecks ALL remaining rows after fix run.
+    
+    User report: when I select an mp3 in Fixer and press Fix Selected, a different mp3
+    remains checked; they should ALL be unchecked.
+    This test verifies the checkbox uncheck-all behavior happens after row removal
+    and failure marking (before the final UI reset).
+    """
+    # Populate with 3 entries
+    for i in range(3):
+        entry = {
+            "path": temp_dir / f"file{i}.mp3",
+            "filename": f"file{i}.mp3",
+            "existing_artist": "",
+            "existing_title": "Title",
+            "suggested_artist": "Artist",
+            "suggested_title": "Suggested Title",
+            "missing_artist": True,
+            "missing_title": False,
+        }
+        fixer_tab.add_file_entry(entry)
+    fixer_tab._apply_filter()
+    
+    # Check all rows initially and set them to Checked
+    for row in range(3):
+        checkbox = fixer_tab._table.model().index(row, 0)
+        state = checkbox.data(Qt.ItemDataRole.CheckStateRole)
+        # If not already Checked, set it
+        if state != Qt.CheckState.Checked:
+            fixer_tab._table.model().setData(checkbox, Qt.CheckState.Checked, Qt.ItemDataRole.CheckStateRole)
+    
+    # Simulate fix: fix file 0 and file 1
+    fixer_tab._fixed_paths = [temp_dir / "file0.mp3", temp_dir / "file1.mp3"]
+    fixer_tab._failed_paths = []
+    fixer_tab._failure_details = []
+    
+    # Mock worker with auto_fix=False
+    mock_worker = MagicMock()
+    mock_worker._auto_fix = False
+    fixer_tab._worker = mock_worker
+    
+    # Mock only the methods that shouldn't be called
+    with patch.object(fixer_tab, '_update_db_after_fix'), \
+         patch.object(fixer_tab, '_select_and_scroll_to_file'):
+        # Call _on_fix_finished
+        fixer_tab._on_fix_finished(2, 0)
+    
+    # After fix, ONLY file 2 should remain
+    assert len(fixer_tab._files_data) == 1
+    assert fixer_tab._table.model().rowCount() == 1
+
+    # User requirement: after Fix Selected every remaining checkbox is unchecked,
+    # the surviving row is readable (blank-row regression guard), header follows.
+    remaining_check = fixer_tab._table.model().index(0, 0)
+    assert remaining_check.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Unchecked
+    assert fixer_tab._table.model().index(0, 1).data(Qt.ItemDataRole.DisplayRole) == "file2.mp3"
+    assert fixer_tab._select_all_cb.checkState() == Qt.CheckState.Unchecked
+
 def test_select_all_cb_none(qapp):
     """Test _update_header_checkbox_state early return when _select_all_cb is None.
     

@@ -952,7 +952,7 @@ def test_set_artist_genres_updates_timestamp(cache, monkeypatch):
     
     Uses monkeypatch to fake time.time instead of sleeping.
     """
-    from datetime import datetime
+    from datetime import datetime, timezone
     
     # Set initial genres
     cache.set_artist_genres('Test Artist', ['rock'])
@@ -966,7 +966,7 @@ def test_set_artist_genres_updates_timestamp(cache, monkeypatch):
     initial_ts = cursor.fetchone()['last_updated']
     
     # Monkeypatch time.time to return a later value
-    initial_time = datetime.now().timestamp()
+    initial_time = datetime.now(tz=timezone.utc).timestamp()
     monkeypatch.setattr('musichouse.leaderboard_cache.time.time', lambda: initial_time + 100)
     
     cache.set_artist_genres('Test Artist', ['pop'])
@@ -1184,7 +1184,7 @@ def test_save_similar_artists_with_timestamp(cache, monkeypatch):
     
     Uses monkeypatch to fake time.time instead of sleeping.
     """
-    from datetime import datetime
+    from datetime import datetime, timezone
     
     cache.save_similar_artists("Artist", [{"artist": "A", "reason": "R"}])
     conn = cache._get_connection()
@@ -1195,7 +1195,7 @@ def test_save_similar_artists_with_timestamp(cache, monkeypatch):
     initial_ts = cursor.fetchone()['last_updated']
     
     # Monkeypatch time.time to return a later value
-    initial_time = datetime.now().timestamp()
+    initial_time = datetime.now(tz=timezone.utc).timestamp()
     monkeypatch.setattr('musichouse.leaderboard_cache.time.time', lambda: initial_time + 100)
     
     cache.save_similar_artists("Artist", [{"artist": "B", "reason": "R"}])

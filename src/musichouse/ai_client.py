@@ -141,6 +141,111 @@ Example: [{{"artist": "Artist A", "reason": "Similar style"}}, {{"artist": "Arti
             return []
         return result.get("genres", [])
 
+    def _categorize_artists_prompt(self, artists: list[str]) -> str:
+        """Build prompt for artist categorization.
+
+        Args:
+            artists: List of artist names to categorize.
+
+        Returns:
+            Prompt string for the LLM.
+        """
+        # Format artists as a numbered list for clarity
+        artists_list = "\n".join(f"{i+1}. {artist}" for i, artist in enumerate(artists))
+        return f"""Categorize these artists into 1-3 short lowercase English genre tags each.
+
+Artists:
+{artists_list}
+
+Return STRICT JSON only: {{"<artist>": ["genre1", "genre2"], ...}}
+Example: {{"The Beatles": ["rock", "pop"], "Daft Punk": ["electronic", "disco"]}}
+
+Do not add extra text, explanations, or markdown code blocks."""
+
+    def categorize_artists(self, artists: list[str]) -> dict[str, list[str]]:
+        """Categorize a list of artists into genres using AI.
+
+        Args:
+            artists: List of artist names to categorize.
+
+        Returns:
+            Dict mapping artist name to list of 1-3 lowercase English genre tags.
+
+        Raises:
+            ValueError: If a chunk fails to parse after all retries.
+            APIConnectionError: If API call fails after retries.
+            APIParseError: If JSON parsing fails.
+        """
+        if not artists:
+            return {}
+
+        CHUNK_SIZE = 40
+        result: dict[str, list[str]] = {}
+
+        # Chunk artists into batches of 40
+        for chunk_idx in range(0, len(artists), CHUNK_SIZE):
+            chunk = artists[chunk_idx:chunk_idx + CHUNK_SIZE]
+            chunk_start = chunk_idx
+
+            try:
+                prompt = self._categorize_artists_prompt(chunk)
+                response = self._call_api(prompt, system_prompt="Return valid JSON only.")
+
+                # Parse response robustly
+                if isinstance(response, dict):
+                    parsed = response
+                else:
+                    # Fallback: try to extract JSON from the response
+                    import re
+                    content = str(response)
+                    obj_match = re.search(r'\{.*\}', content, re.DOTALL)
+                    if obj_match:
+                        parsed = json.loads(obj_match.group())
+                    else:
+                        raise APIParseError(f"Failed to parse categorization response for chunk {chunk_start}: no valid JSON found")
+
+                # Validate and extract results
+                if not isinstance(parsed, dict):
+                    raise APIParseError(
+                        f"Failed to parse categorization response for chunk {chunk_start}: expected object, got {type(parsed).__name__}"
+                    )
+
+                for artist_name, genres in parsed.items():
+                    if not isinstance(artist_name, str) or not artist_name.strip():
+                        raise ValueError(
+                            f"Failed to parse categorization response for chunk {chunk_start}: artist name must be non-empty string, got '{artist_name}'"
+                        )
+                    if not isinstance(genres, list):
+                        raise TypeError(
+                            f"Failed to parse categorization response for chunk {chunk_start}: genres for '{artist_name}' must be a list, got {type(genres).__name__}"
+                        )
+                    # Normalize genres to lowercase strings
+                    normalized_genres = []
+                    for g in genres:
+                        if isinstance(g, str):
+                            normalized_genres.append(g.strip().lower())
+                        else:
+                            normalized_genres.append(str(g).strip().lower())
+                    # Deduplicate while preserving order
+                    seen = set()
+                    unique_genres = []
+                    for g in normalized_genres:
+                        if g not in seen:
+                            seen.add(g)
+                            unique_genres.append(g)
+                    result[artist_name.strip()] = unique_genres
+
+            except Exception as e:
+                # Check if this is a known error type
+                if isinstance(e, (APIConnectionError, APIParseError)):
+                    raise
+                # Convert to APIParseError for chunk failure
+                raise ValueError(
+                    f"Failed to categorize chunk {chunk_start} (artists {len(chunk)}): {type(e).__name__}: {e}"
+                ) from e
+
+        return result
+
     def _call_api(
         self,
         prompt: str,

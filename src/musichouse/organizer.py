@@ -264,7 +264,7 @@ def plan_to_html(
         Standalone HTML document string with inline CSS
     """
     if generated_at is None:
-        generated_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        generated_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')  # noqa: DTZ005 - local wall-clock in the export header is intentional
     
     # Escape helper
     def esc(val: str) -> str:

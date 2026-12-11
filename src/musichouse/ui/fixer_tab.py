@@ -682,6 +682,13 @@ class FixerTab(QWidget):
         if self._fixed_paths:
             self._remove_fixed_rows(self._fixed_paths)
 
+        # FIX 1: Uncheck ALL remaining rows after fix run (before final UI reset)
+        # This applies to every fix run (fix_selected, fix_and_next, auto_fix_all).
+        # Failed rows keep their red marks; only checkbox state is cleared.
+        if self._files_data:  # Only uncheck if there are remaining rows
+            self._fixer_table._set_all_checkboxes(False)
+            self._fixer_table._update_header_checkbox_state()
+
         # T11: Select and scroll to first fixed file if it still exists in table
         if first_fixed_path is not None:
             self._select_and_scroll_to_file(first_fixed_path)
@@ -778,22 +785,22 @@ class FixerTab(QWidget):
         a0.accept()
 
     def _remove_fixed_rows(self, fixed_paths: list[Path]) -> None:
-        """Remove fixed rows from the table (in reverse order to preserve indices)."""
-        # Find row indices that match the fixed paths
-        rows_to_remove = []
-        # Convert fixed_paths to set of strings for efficient comparison
+        """Remove fixed rows from the table by delegating to the model.
+        
+        Computes the data indices (into _files_data) for fixed paths, then
+        delegates removal to FixerTableModel.remove_data_indices which handles
+        re-keying of all data_idx-keyed dicts (checkbox_states, custom_tooltips,
+        custom_backgrounds). This prevents the bug where states shift onto wrong files.
+        """
+        # Find data indices that match the fixed paths
+        data_indices_to_remove = []
         fixed_paths_str = {str(p) for p in fixed_paths}
-        for i, entry in enumerate(self._files_data):
-            # Compare as strings to handle both Path and str entries
+        for data_idx, entry in enumerate(self._files_data):
             if str(entry["path"]) in fixed_paths_str:
-                rows_to_remove.append(i)
-
-        # Remove from _files_data in reverse order to preserve indices
-        for data_index in sorted(rows_to_remove, reverse=True):
-            del self._files_data[data_index]
-
-        # Rebuild the table via the model
-        self._fixer_table._model.set_filtered_indices(list(range(len(self._files_data))))
+                data_indices_to_remove.append(data_idx)
+        
+        # Delegate to model which handles re-keying of all dicts
+        self._fixer_table._model.remove_data_indices(data_indices_to_remove)
 
         # Update empty state
         self._update_empty_state(self._table.model().rowCount() == 0)

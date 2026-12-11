@@ -94,3 +94,23 @@ class SuggestionsRepository:
             except (json.JSONDecodeError, TypeError):
                 return None
         return None
+
+    def get_all_artist_genres(self) -> dict[str, list[str]]:
+        """Get all artist-genre pairs in a single query.
+
+        Returns:
+            Dict mapping artist name to list of genres.
+            Artists with no genres are simply absent.
+        """
+        conn = self._provider._get_connection()
+        cursor = conn.execute(
+            "SELECT artist_name, genres_json FROM artist_genres"
+        )
+        result: dict[str, list[str]] = {}
+        for row in cursor:
+            try:
+                result[row[0]] = json.loads(row[1])
+            except (json.JSONDecodeError, TypeError):
+                # Skip corrupted rows
+                pass
+        return result

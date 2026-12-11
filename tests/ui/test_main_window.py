@@ -759,48 +759,54 @@ def test_main_window_organize_tab_label(qapp):
     window.close()
 
 
-def test_main_window_has_fingerprint_mode_indicator(qapp):
-    """Test that the status bar has the fingerprint mode indicator label."""
+def test_main_window_has_no_mode_indicator(qapp):
+    """Test that the status bar no longer has the fingerprint mode indicator label.
+    
+    FIX 2: The duplicate-mode indicator was removed from the status bar because
+    the Duplicates tab already shows the mode in its toolbar.
+    """
     from musichouse.ui.main_window import MainWindow
     
     window = MainWindow()
     
-    # Verify the mode indicator label exists
-    assert hasattr(window, '_mode_indicator')
-    assert window._mode_indicator is not None
+    # Verify the mode indicator label does NOT exist
+    assert not hasattr(window, '_mode_indicator'), \
+        "_mode_indicator should have been removed in FIX 2"
     
-    # Verify the label contains "Duplicate mode"
-    mode_text = window._mode_indicator.text()
-    assert "Duplicate mode" in mode_text
     window.close()
 
 
-def test_main_window_fingerprint_mode_indicator_shows_fingerprint_when_available(qapp, monkeypatch):
-    """Test that the mode indicator shows 'Fingerprint' when fpcalc is available."""
+def test_duplicatest_tab_has_mode_label(qapp):
+    """Test that DuplicatesTab still shows its mode label in the toolbar.
+    
+    FIX 2: The duplicate-mode indicator was removed from the status bar but
+    the Duplicates tab's toolbar still shows the mode via self._mode_label.
+    """
     from musichouse.ui.main_window import MainWindow
     
-    # Mock is_fpcalc_available in the fingerprint module (where it's defined)
-    with patch("musichouse.fingerprint.is_fpcalc_available", return_value=True):
-        window = MainWindow()
-        
-        mode_text = window._mode_indicator.text()
-        assert "Fingerprint" in mode_text
-        assert "fpcalc detected" in mode_text
-        window.close()
-
-
-def test_main_window_fingerprint_mode_indicator_shows_metadata_when_not_available(qapp, monkeypatch):
-    """Test that the mode indicator shows 'Metadata only' when fpcalc is not available."""
-    from musichouse.ui.main_window import MainWindow
+    window = MainWindow()
     
-    # Mock is_fpcalc_available in the fingerprint module (where it's defined)
-    with patch("musichouse.fingerprint.is_fpcalc_available", return_value=False):
-        window = MainWindow()
-        
-        mode_text = window._mode_indicator.text()
-        assert "Metadata only" in mode_text
-        assert "fpcalc not found" in mode_text
-        window.close()
+    # Find the Duplicates tab
+    tab_count = window._tab_widget.count()
+    duplicates_tab_index = None
+    for i in range(tab_count):
+        if window._tab_widget.tabText(i) == "Duplicates":
+            duplicates_tab_index = i
+            break
+    
+    assert duplicates_tab_index is not None
+    duplicates_tab = window._tab_widget.widget(duplicates_tab_index)
+    
+    # Verify the tab has _mode_label attribute
+    assert hasattr(duplicates_tab, '_mode_label'), \
+        "DuplicatesTab should still have _mode_label in its toolbar"
+    assert duplicates_tab._mode_label is not None
+    
+    # The label should contain mode information
+    mode_text = duplicates_tab._mode_label.text()
+    assert "Duplicate mode" in mode_text or "Fingerprint" in mode_text or "Metadata" in mode_text
+    
+    window.close()
 
 
 # ============================================================================
@@ -2035,3 +2041,23 @@ def test_main_window_close_event_ignore_when_scan_in_progress(qapp, main_window)
     # Event should be ignored
     mock_event.ignore.assert_called()
     mock_event.accept.assert_not_called()
+
+def test_main_window_close_stops_ai_worker(qapp):
+    """Closing must stop the AI tab's worker: a QThread destroyed mid-run aborts the process."""
+    from unittest.mock import MagicMock
+
+    from musichouse.ui.main_window import MainWindow
+
+    window = MainWindow()
+    worker = MagicMock()
+    worker.isRunning.return_value = True
+    window._ai_tab._worker = worker
+
+    window._stop_ai_worker_on_close()
+
+    worker.stop.assert_called_once()
+    worker.wait.assert_called_once_with(5000)
+
+    worker.isRunning.return_value = False
+    window._is_scanning = False
+    window.close()

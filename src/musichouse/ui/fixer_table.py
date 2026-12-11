@@ -121,6 +121,89 @@ class FixerTableModel(QAbstractTableModel):
         self._filtered_indices = indices
         self.endResetModel()
     
+    def remove_data_indices(self, data_indices: list[int]) -> None:
+        """Remove entries from _files_data and re-key all data_idx-keyed dicts.
+        
+        Args:
+            data_indices: List of data indices (into _files_data) to remove.
+            
+        Raises:
+            ValueError: If any data_index is out of range.
+        """
+        # Validate all indices are in range first
+        for idx in data_indices:
+            if idx < 0 or idx >= len(self._files_data):
+                raise ValueError(f"data_index {idx} out of range (0-{len(self._files_data)-1})")
+        
+        # Deduplicate and sort
+        data_indices = sorted(set(data_indices))
+        
+        # Return early if nothing to remove
+        if not data_indices:
+            return
+        
+        # Build old->new index map over the FULL data range (not filtered view)
+        # For each old data_idx d not in data_indices:
+        # new = d - (number of removed indices < d)
+        old_to_new: dict[int, int] = {}
+        removed_count = 0
+        for d in range(len(self._files_data)):
+            if d in data_indices:
+                removed_count += 1
+            else:
+                old_to_new[d] = d - removed_count
+        
+        # beginResetModel to notify view of complete rebuild
+        self.beginResetModel()
+        
+        # Drop states for REMOVED indices FIRST
+        for removed_idx in data_indices:
+            if removed_idx in self._checkbox_states:
+                del self._checkbox_states[removed_idx]
+        
+        # Re-key _checkbox_states: remap surviving keys via old_to_new
+        for old_idx, new_idx in old_to_new.items():
+            if old_idx in self._checkbox_states:
+                self._checkbox_states[new_idx] = self._checkbox_states.pop(old_idx)
+        
+        # Drop tooltips for REMOVED indices
+        for removed_idx in data_indices:
+            for col in range(4):
+                if (removed_idx, col) in self._custom_tooltips:
+                    del self._custom_tooltips[(removed_idx, col)]
+        
+        # Re-key _custom_tooltips: remap surviving keys via old_to_new
+        for old_idx, new_idx in old_to_new.items():
+            for col in range(4):
+                key = (old_idx, col)
+                if key in self._custom_tooltips:
+                    self._custom_tooltips[(new_idx, col)] = self._custom_tooltips.pop(key)
+        
+        # Drop backgrounds for REMOVED indices
+        for removed_idx in data_indices:
+            for col in range(4):
+                if (removed_idx, col) in self._custom_backgrounds:
+                    del self._custom_backgrounds[(removed_idx, col)]
+        
+        # Re-key _custom_backgrounds: remap surviving keys via old_to_new
+        for old_idx, new_idx in old_to_new.items():
+            for col in range(4):
+                key = (old_idx, col)
+                if key in self._custom_backgrounds:
+                    self._custom_backgrounds[(new_idx, col)] = self._custom_backgrounds.pop(key)
+        
+        # Map _filtered_indices through old_to_new (preserves active filter)
+        self._filtered_indices = [old_to_new[idx] for idx in self._filtered_indices if idx not in data_indices]
+        
+        # Delete entries from _files_data in reverse order to preserve indices
+        for data_idx in sorted(data_indices, reverse=True):
+            del self._files_data[data_idx]
+        
+        # Clear _custom_data_indices (visual-row keys are stale after reset)
+        self._custom_data_indices.clear()
+        
+        self.endResetModel()
+    
     def rowCount(self, parent: QModelIndex | None = None) -> int:
         if parent and parent.isValid():
             return 0
